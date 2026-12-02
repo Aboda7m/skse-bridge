@@ -28,6 +28,7 @@ namespace bridge
 			std::uint32_t              size{ 0 };
 			std::vector<Section>       sections;
 			std::vector<std::uint32_t> funcStarts;  // sorted RUNTIME_FUNCTION::BeginAddress
+			std::vector<std::pair<std::uint32_t, std::uint32_t>> funcs;  // sorted (BeginAddress, EndAddress)
 		};
 
 		const ExeInfo& info()
@@ -55,8 +56,10 @@ namespace bridge
 					r.funcStarts.reserve(n);
 					for (std::size_t i = 0; i < n; ++i) {
 						r.funcStarts.push_back(rf[i].BeginAddress);
+						r.funcs.emplace_back(rf[i].BeginAddress, rf[i].EndAddress);
 					}
 					std::sort(r.funcStarts.begin(), r.funcStarts.end());
+					std::sort(r.funcs.begin(), r.funcs.end());
 				}
 				return r;
 			}();
@@ -109,6 +112,32 @@ namespace bridge
 		return s && s->exec;
 	}
 	bool exe_rva_func_start(std::uint64_t rva) { return is_func_start(rva); }
+
+	bool exe_func_region(std::uint64_t rva, std::uint64_t& begin, std::uint64_t& regionSize)
+	{
+		const auto& f = info().funcs;
+		if (rva > 0xFFFFFFFFull) {
+			return false;
+		}
+		auto it = std::upper_bound(f.begin(), f.end(), static_cast<std::uint32_t>(rva),
+			[](std::uint32_t v, const std::pair<std::uint32_t, std::uint32_t>& e) { return v < e.first; });
+		if (it == f.begin()) {
+			return false;
+		}
+		const auto cur = std::prev(it);
+		if (rva >= cur->second) {
+			return false;  // after that function's code: padding, or a function without unwind data
+		}
+		begin = cur->first;
+		regionSize = (it != f.end() ? it->first : cur->second) - cur->first;
+		return true;
+	}
+
+	std::uint64_t exe_rva_exec_left(std::uint64_t rva)
+	{
+		const Section* s = section_of(rva);
+		return s && s->exec ? s->rva + static_cast<std::uint64_t>(s->size) - rva : 0;
+	}
 
 	void verify_table(const std::vector<IdEntry>& table)
 	{

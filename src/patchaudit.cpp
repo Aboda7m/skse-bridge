@@ -12,14 +12,24 @@
 //   VirtualProtect(target, n, old) after. The interposer sees both calls, so the bridge knows the address,
 //   the size, the bytes before and the bytes after.
 //
-// Judgement for a write into executable code at "nearest ID + delta":
-//   delta == 0                       function start (MinHook, whole-function replacement): ok
-//   span of that ID unchanged        ok. The span is the distance to the next ID present in both Address
-//                                    Libraries; equal spans are evidence (not proof) of unchanged code.
-//   span changed, 5-byte write over E8/E9, or 6-byte write over FF 15/FF 25
-//                                    the call/jump a hook replaces is there: allowed, warned
-//   span changed, anything else      the bytes are not what a call hook replaces, or a byte patch into code
-//                                    that changed: BLOCKED when patch_guard=1
+// Judgement for a write into executable code at "nearest ID + delta" (patchsite.cpp holds the site logic):
+//   no Address Library ID nearby     cannot be verified: BLOCKED
+//   delta == 0                       function start (MinHook, whole-function replacement): ok, unless the write
+//                                    is longer than the function's region (it would run into the next function)
+//   delta > 0                        the game's code is decoded from the function start to the site
+//     starts inside an instruction   BLOCKED, whatever the spans say
+//     cannot be decoded / runs past the function
+//                                    BLOCKED
+//     one whole call/jmp/jcc of exactly the size written (a hook site)
+//                                    ok if the ID's span is unchanged, warned if it changed
+//     starts on an instruction boundary, anything else (byte patch, NOP fill, jump over several instructions)
+//                                    warned if the span is unchanged, BLOCKED if it changed
+// The span is the distance to the next ID present in both Address Libraries. An equal span is weak evidence
+// that the function was not recompiled; it is never enough on its own. Until 0.7.4 it was: any in-function
+// write was approved when the span was equal. Counterexample (tests/patchguard_test.cpp): ID 40445 has span
+// 0xAB0 in 1.6.1170 and 1.7.104, but the call at +0x282 moved to +0x268 and +0x282 is now inside a mulss.
+// What stays unverifiable: that a call found at the site is the same call the plugin meant. The bridge has
+// only the running exe, not the one the plugin was built for.
 // A vtable write is located from SkyrimSE.exe's own RTTI. A slot at or after an index where 1.7.99 inserted
 // virtual functions (rtti.cpp kChanges) now belongs to a different function: BLOCKED when patch_guard=1.
 //
@@ -27,6 +37,7 @@
 // is compiled out in release builds), so the feature behind that patch is missing instead of corrupting game
 // code. Other libraries may react differently; every refusal is logged with the plugin name.
 #include "common.h"
+#include "patchsite.h"
 #include "trace.h"
 
 #include <algorithm>
@@ -225,68 +236,84 @@ namespace bridge
 				return Kind::ok;
 			}
 			if (!s.found) {
-				note = "code with no Address Library ID nearby; not judged";
-				return Kind::warn;
+				note = "code with no Address Library ID within 64 KB: this site cannot be verified against the plugin's runtime";
+				return Kind::block;
 			}
+
+			const bool spanSame = s.now && s.then && s.now == s.then;
+			char       spans[96];
+			if (s.then) {
+				std::snprintf(spans, sizeof(spans), "ID span 0x%llX in the plugin's runtime, 0x%llX now", static_cast<unsigned long long>(s.then),
+					static_cast<unsigned long long>(s.now));
+			} else {
+				std::snprintf(spans, sizeof(spans), "ID span unknown in the plugin's runtime, 0x%llX now", static_cast<unsigned long long>(s.now));
+			}
+
+			// The function this write is in: from the exe's unwind data, else from the ID (leaf functions have none).
+			std::uint64_t anchor = rva - s.delta, region = s.now;
+			if (std::uint64_t fb = 0, fr = 0; exe_func_region(rva, fb, fr)) {
+				anchor = fb;
+				region = fr;
+			}
+
 			if (s.delta == 0) {
+				if (region && n > region) {
+					std::snprintf(buf, sizeof(buf), "%zu-byte write at a function start whose region is 0x%llX bytes: it would run into the next function",
+						n, static_cast<unsigned long long>(region));
+					note = buf;
+					return Kind::block;
+				}
 				note = "function start";
 				return Kind::ok;
 			}
-			if (s.now && s.then && s.now == s.then) {
-				std::snprintf(buf, sizeof(buf), "in-function +0x%llX; ID span unchanged (0x%llX) since the plugin's runtime, offset plausibly still valid",
-					static_cast<unsigned long long>(s.delta), static_cast<unsigned long long>(s.now));
-				note = buf;
-				return Kind::ok;
+
+			// Instruction boundaries are those of the code as it is in memory now. An earlier hook in the same
+			// function that left torn bytes behind can make the sweep fail; that blocks (fail closed).
+			constexpr std::uint64_t kMaxSweep = 0x40000;
+			const std::uint64_t     left = exe_rva_exec_left(anchor);
+			const std::uint64_t     off = rva - anchor;
+			SiteInfo                si;
+			if (left && off < kMaxSweep) {
+				const std::uint64_t avail = std::min<std::uint64_t>({ left, region ? region + 16 : off + n + 16, kMaxSweep + 64 });
+				si = analyze_site(reinterpret_cast<const std::uint8_t*>(eb + anchor), static_cast<std::size_t>(avail), static_cast<std::size_t>(off), n,
+					static_cast<std::size_t>(region));
 			}
-			char spans[96];
-			if (s.then) {
-				std::snprintf(spans, sizeof(spans), "0x%llX in the plugin's runtime, 0x%llX now", static_cast<unsigned long long>(s.then),
-					static_cast<unsigned long long>(s.now));
-			} else {
-				std::snprintf(spans, sizeof(spans), "unknown in the plugin's runtime, 0x%llX now", static_cast<unsigned long long>(s.now));
-			}
-			// The instruction a write of this size normally replaces. Only the first bytes are checked (no disassembler),
-			// so a match is evidence that the site is right, not proof.
-			const char* shape = nullptr;
-			const char* want = nullptr;
-			if (n == 5) {
-				want = "E8/E9 rel32 call/jmp";
-				if (have >= 1 && (b[0] == 0xE8 || b[0] == 0xE9)) {
-					shape = "call/jmp rel32";
-				}
-			} else if (n == 6) {
-				want = "6-byte call/jmp (FF 15/FF 25, FF 90-97) or jcc rel32 (0F 80-8F)";
-				if (have >= 2 && b[0] == 0xFF && (b[1] == 0x15 || b[1] == 0x25)) {
-					shape = "call/jmp [rip+disp32]";
-				} else if (have >= 2 && b[0] == 0xFF && b[1] >= 0x90 && b[1] <= 0x97 && b[1] != 0x94) {
-					shape = "virtual call [reg+disp32]";
-				} else if (have >= 2 && b[0] == 0x0F && b[1] >= 0x80 && b[1] <= 0x8F) {
-					shape = "conditional jump rel32";
-				}
-			} else if (n == 2) {
-				want = "short jump (70-7F, EB)";
-				if (have >= 1 && ((b[0] >= 0x70 && b[0] <= 0x7F) || b[0] == 0xEB)) {
-					shape = "short jump";
-				}
-			}
-			if (shape) {
-				std::snprintf(buf, sizeof(buf), "in-function +0x%llX of a function that changed size (%s), but the %s a %zu-byte patch replaces is there",
-					static_cast<unsigned long long>(s.delta), spans, shape, n);
-				note = buf;
-				return Kind::warn;
-			}
-			if (want) {
+			const SiteVerdict v = judge_site(si, spanSame);
+			const std::string was = hex(b, std::min<std::size_t>(have, 8));
+			switch (si.shape) {
+			case SiteShape::hook:
+				std::snprintf(buf, sizeof(buf), "in-function +0x%llX: the %s a %zu-byte hook replaces is there, on an instruction boundary (%s%s)",
+					static_cast<unsigned long long>(s.delta), si.hookKind, n, spans,
+					spanSame ? "" : "; the function changed size, so it may not be the same instruction the plugin meant");
+				break;
+			case SiteShape::midInstruction:
 				std::snprintf(buf, sizeof(buf),
-					"in-function +0x%llX of a function that changed size (%s). A %zu-byte patch replaces a %s, but the game has %s here: "
-					"the offset was taken from older code and misses on this runtime",
-					static_cast<unsigned long long>(s.delta), spans, n, want, hex(b, std::min<std::size_t>(have, 8)).c_str());
-			} else {
+					"in-function +0x%llX is inside a %zu-byte instruction that starts %llu byte(s) earlier (the game has %s here; %s). The offset was "
+					"taken from other code and misses on this runtime%s",
+					static_cast<unsigned long long>(s.delta), si.insnLen, static_cast<unsigned long long>(off - si.insnStart), was.c_str(), spans,
+					spanSame ? ", although the span is unchanged" : "");
+				break;
+			case SiteShape::crossesLimit:
+				std::snprintf(buf, sizeof(buf), "%zu-byte write at in-function +0x%llX runs past the end of the function's region (0x%llX bytes)", n,
+					static_cast<unsigned long long>(s.delta), static_cast<unsigned long long>(region));
+				break;
+			case SiteShape::undecodable:
 				std::snprintf(buf, sizeof(buf),
-					"%zu-byte write at in-function +0x%llX of a function that changed size (%s); bytes chosen for the plugin's runtime, unverifiable here",
-					n, static_cast<unsigned long long>(s.delta), spans);
+					"in-function +0x%llX: the game's code before or under this %zu-byte write could not be decoded, so the site cannot be verified (%s)",
+					static_cast<unsigned long long>(s.delta), n, spans);
+				break;
+			default:
+				std::snprintf(buf, sizeof(buf),
+					"%zu-byte write at in-function +0x%llX starts on an instruction boundary (%s; the game has %s here) but is not a call/jump hook: "
+					"the bytes were chosen for the plugin's runtime and cannot be checked here (%s)",
+					n, static_cast<unsigned long long>(s.delta),
+					si.shape == SiteShape::wholeInsns ? "covers whole instructions" :
+						(si.shape == SiteShape::insideFirst ? "inside one instruction" : "ends inside a later instruction"),
+					was.c_str(), spans);
+				break;
 			}
 			note = buf;
-			return Kind::block;
+			return v == SiteVerdict::ok ? Kind::ok : (v == SiteVerdict::warn ? Kind::warn : Kind::block);
 		}
 
 		void line(const char* fmt, ...)

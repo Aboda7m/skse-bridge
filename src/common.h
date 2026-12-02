@@ -220,6 +220,11 @@ namespace bridge
 	[[nodiscard]] std::uint32_t  exe_size();
 	[[nodiscard]] bool           exe_rva_exec(std::uint64_t rva);
 	[[nodiscard]] bool           exe_rva_func_start(std::uint64_t rva);  // a .pdata BeginAddress
+	// The .pdata function that contains rva: its BeginAddress and the size of its region, i.e. up to the next
+	// function's BeginAddress (padding included). False for code with no unwind data (leaf functions, padding).
+	[[nodiscard]] bool           exe_func_region(std::uint64_t rva, std::uint64_t& begin, std::uint64_t& regionSize);
+	// Bytes from rva to the end of the executable section that contains it (0 if rva is not in one).
+	[[nodiscard]] std::uint64_t  exe_rva_exec_left(std::uint64_t rva);
 
 	// ---- rtti.cpp : read-only RTTI scan of a loaded legacy module ----
 	// Reports plugin classes that derive from game interfaces whose vtable changed in 1.7.99.

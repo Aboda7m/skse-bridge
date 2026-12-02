@@ -1,0 +1,11 @@
+#!/bin/sh
+# Patch guard regression tests. Native build: the code under test (src/patchsite.cpp, src/insnlen.cpp)
+# includes no Windows header. Usage: tests/run.sh   (from anywhere; CXX=clang++ to change compiler)
+set -e
+here=$(cd "$(dirname "$0")" && pwd)
+mkdir -p "$here/build"
+${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -o "$here/build/patchguard_test" \
+    "$here/patchguard_test.cpp" "$here/../src/patchsite.cpp" "$here/../src/insnlen.cpp"
+"$here/build/patchguard_test"
+# Same checks against the real executables and Address Library files, when they are on this machine.
+python3 "$here/real_40445.py" "$here/build/patchguard_test"
