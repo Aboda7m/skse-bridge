@@ -1,0 +1,5 @@
+# BGSDefaultObjectManager name table, SkyrimSE.exe 1.6.1170 (367 entries) vs 1.7.104 (375 entries)
+delete at old index 0 / new index 0: ['pM1@\x01'] -> []
+insert at old index 189 / new index 188: [] -> ['Help Manual NX']
+insert at old index 264 / new index 264: [] -> ['Help - Motion - Attack/Block', 'Help - Motion - Bow Aiming', 'Help - Motion - Magic Aiming', 'Help - Motion - Lockpicking', 'Help - Amiibo']
+insert at old index 367 / new index 372: [] -> ['@�1@\x01', 'Footstep Set', '0�1@\x01']

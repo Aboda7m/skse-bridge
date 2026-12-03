@@ -1,0 +1,191 @@
+class,subobject_offset,slots_1170,slots_7104,change,first_diff_index
+.?AU?$AutoRegisterCreator@V?$CombatInventoryItemMagicT@VCombatInventoryItemShout@@VCombatMagicCasterTargetEffect@@@@V?$BSTCreateFactoryManager@IVCombatObject@@$0BAA@@@@@,0x0,3,3,"same count; differing slots 0,1,2",
+.?AU?$AutoRegisterCreator@VCombatMagicCasterReanimate@@V?$BSTCreateFactoryManager@IVCombatObject@@$0BAA@@@@@,0x0,3,3,"same count; differing slots 1,2",
+.?AU?$AutoRegisterCreator@VMovementMessageBlocked@@V?$BSTSmartPointerPathingFactoryManager@VMovementMessage@@$0EA@@@@@,0x0,3,3,"same count; differing slots 1,2",
+.?AU?$AutoRegisterCreator@VPathingRequestFlyHover@@V?$BSTSmartPointerPathingFactoryManager@VBSPathingRequest@@$0EA@@@@@,0x0,3,3,"same count; differing slots 1,2",
+.?AU?$AutoRegisterPathing@VMovementMessageBlocked@@V?$BSTSmartPointerPathingFactoryManager@VMovementMessage@@$0EA@@@@@,0x0,3,3,"same count; differing slots 1,2",
+.?AU?$AutoRegisterSmartPtrDerivedPathingType@VPathingRequestFlyHover@@VBSPathingRequest@@$0EA@@@,0x0,3,3,"same count; differing slots 1,2",
+.?AU?$BSTDerivedCreator@V?$CombatInventoryItemMagicT@VCombatInventoryItemShout@@VCombatMagicCasterTargetEffect@@@@VCombatObject@@@@,0x0,3,3,"same count; differing slots 1,2",
+.?AU?$BSTDerivedCreator@VCombatMagicCasterReanimate@@VCombatObject@@@@,0x0,3,3,"same count; differing slots 0,1,2",
+.?AU?$BSTDerivedCreator@VMovementMessageBlocked@@VMovementMessage@@@@,0x0,3,3,"same count; differing slots 1,2",
+.?AU?$BSTDerivedCreator@VPathingRequestFlyHover@@VBSPathingRequest@@@@,0x0,3,3,"same count; differing slots 1,2",
+.?AUActivateHandler@@,0x0,7,9,+2 slot(s); first difference at index 4; old slots from 4 reappear shifted by 2: True,4
+.?AUAttackBlockHandler@@,0x0,7,9,+2 slot(s); first difference at index 0; old slots from 0 reappear shifted by 2: False,0
+.?AUAutoMoveHandler@@,0x0,5,7,+2 slot(s); first difference at index 4; old slots from 4 reappear shifted by 2: False,4
+.?AUBaseUpdatePreferenceInfo@Mods@bnet@@,0x0,3,1,-2 slot(s); first difference at index 0; remaining slots match after removal: True,0
+.?AUClickHandler@@,0x0,6,8,+2 slot(s); first difference at index 3; old slots from 3 reappear shifted by 2: False,3
+.?AUConsoleOpenHandler@@,0x0,6,8,+2 slot(s); first difference at index 3; old slots from 3 reappear shifted by 2: False,3
+.?AUDirectionHandler@@,0x0,6,8,+2 slot(s); first difference at index 3; old slots from 3 reappear shifted by 2: False,3
+.?AUFavoritesHandler@@,0x0,6,8,+2 slot(s); first difference at index 2; old slots from 2 reappear shifted by 2: False,2
+.?AUJumpHandler@@,0x0,5,7,+2 slot(s); first difference at index 4; old slots from 4 reappear shifted by 2: True,4
+.?AULookHandler@@,0x0,5,7,+2 slot(s); first difference at index 2; old slots from 2 reappear shifted by 2: False,2
+.?AUMenuOpenHandler@@,0x0,6,8,+2 slot(s); first difference at index 2; old slots from 2 reappear shifted by 2: False,2
+.?AUMovementHandler@@,0x0,5,7,+2 slot(s); first difference at index 2; old slots from 2 reappear shifted by 2: False,2
+.?AUQuickSaveLoadHandler@@,0x0,6,8,+2 slot(s); first difference at index 2; old slots from 2 reappear shifted by 2: False,2
+.?AUReadyWeaponHandler@@,0x0,5,7,+2 slot(s); first difference at index 4; old slots from 4 reappear shifted by 2: True,4
+.?AURunHandler@@,0x0,7,9,+2 slot(s); first difference at index 4; old slots from 4 reappear shifted by 2: True,4
+.?AUScreenshotHandler@@,0x0,6,8,+2 slot(s); first difference at index 3; old slots from 3 reappear shifted by 2: False,3
+.?AUShoutHandler@@,0x0,5,7,+2 slot(s); first difference at index 4; old slots from 4 reappear shifted by 2: True,4
+.?AUSneakHandler@@,0x0,5,7,+2 slot(s); first difference at index 4; old slots from 4 reappear shifted by 2: True,4
+.?AUSprintHandler@@,0x0,7,9,+2 slot(s); first difference at index 4; old slots from 4 reappear shifted by 2: True,4
+.?AUTogglePOVHandler@@,0x0,7,9,+2 slot(s); first difference at index 4; old slots from 4 reappear shifted by 2: True,4
+.?AUToggleRunHandler@@,0x0,5,7,+2 slot(s); first difference at index 4; old slots from 4 reappear shifted by 2: True,4
+.?AUUpdateContentPreferenceInfo@Mods@bnet@@,0x0,3,1,-2 slot(s); first difference at index 0; remaining slots match after removal: True,0
+.?AUhkConstraintChainCinfo@@,0x0,5,5,same count; differing slots 0,
+.?AV?$AutoRegisterCombatObject@V?$CombatInventoryItemMagicT@VCombatInventoryItemShout@@VCombatMagicCasterTargetEffect@@@@@@,0x0,3,3,"same count; differing slots 1,2",
+.?AV?$AutoRegisterCombatObject@VCombatMagicCasterReanimate@@@@,0x0,3,3,"same count; differing slots 1,2",
+.?AV?$AutoRegisterFactory@U?$BSTDerivedCreator@V?$CombatInventoryItemMagicT@VCombatInventoryItemShout@@VCombatMagicCasterTargetEffect@@@@VCombatObject@@@@V?$BSTCreateFactoryManager@IVCombatObject@@$0BAA@@@@@,0x0,3,3,"same count; differing slots 1,2",
+.?AV?$AutoRegisterFactory@U?$BSTDerivedCreator@VCombatMagicCasterReanimate@@VCombatObject@@@@V?$BSTCreateFactoryManager@IVCombatObject@@$0BAA@@@@@,0x0,3,3,"same count; differing slots 1,2",
+.?AV?$AutoRegisterFactory@U?$BSTDerivedCreator@VMovementMessageBlocked@@VMovementMessage@@@@V?$BSTSmartPointerPathingFactoryManager@VMovementMessage@@$0EA@@@@@,0x0,3,3,"same count; differing slots 1,2",
+.?AV?$AutoRegisterFactory@U?$BSTDerivedCreator@VPathingRequestFlyHover@@VBSPathingRequest@@@@V?$BSTSmartPointerPathingFactoryManager@VBSPathingRequest@@$0EA@@@@@,0x0,3,3,"same count; differing slots 1,2",
+.?AV?$BSAsyncRequest@V?$function@$$A6AXW4BNetResult@BSPlatform@@_K@Z@std@@@BSPlatform@@,0x0,3,3,same count; differing slots 0,
+.?AV?$BSAsyncRequest@V?$function@$$A6AXW4BNetResult@BSPlatform@@_KAEBV?$BSTArray@UContentIdResolution@BSPlatform@@VBSTArrayHeapAllocator@@@@@Z@std@@@BSPlatform@@,0x0,3,3,same count; differing slots 0,
+.?AV?$BSAsyncRequest@V?$function@$$A6AXW4BNetResult@BSPlatform@@_KAEBV?$BSTArray@VBSUserContent@BSPlatform@@VBSTArrayHeapAllocator@@@@@Z@std@@@BSPlatform@@,0x0,3,3,same count; differing slots 0,
+.?AV?$BSAsyncRequest@V?$function@$$A6AXW4BNetResult@BSPlatform@@_KAEBV?$BSTArray@VBSUserContentCollection@BSPlatform@@VBSTArrayHeapAllocator@@@@@Z@std@@@BSPlatform@@,0x0,3,3,same count; differing slots 0,
+.?AV?$BSAsyncRequest@V?$function@$$A6AXW4BNetResult@BSPlatform@@_KAEBV?$BSTArray@_KVBSTArrayHeapAllocator@@@@@Z@std@@@BSPlatform@@,0x0,3,3,same count; differing slots 0,
+.?AV?$BSAsyncRequest@V?$function@$$A6AXW4BNetResult@BSPlatform@@_KAEBVBSUserContent@2@@Z@std@@@BSPlatform@@,0x0,3,3,same count; differing slots 0,
+.?AV?$BSAsyncRequest@V?$function@$$A6AXW4BNetResult@BSPlatform@@_KAEBVBSUserContentCollection@2@@Z@std@@@BSPlatform@@,0x0,3,3,same count; differing slots 0,
+.?AV?$BSAsyncRequest@V?$function@$$A6AXW4BNetResult@BSPlatform@@_KPEBD@Z@std@@@BSPlatform@@,0x0,3,3,same count; differing slots 0,
+.?AV?$BSAsyncRequest@V?$function@$$A6AXW4BNetResult@BSPlatform@@_KV?$shared_ptr@X@std@@1@Z@std@@@BSPlatform@@,0x0,3,3,same count; differing slots 0,
+.?AV?$BSAsyncRequest@V?$function@$$A6AXW4BNetResult@BSPlatform@@_KVBSContentId@2@@Z@std@@@BSPlatform@@,0x0,3,3,same count; differing slots 0,
+.?AV?$Callback@Uvoid_t@bnet_std@@VHttpResponseInfo@bnet@@@bnet@@,0x0,5,5,same count; differing slots 4,
+.?AV?$CombatNavmeshSearchT@VCombatPathingGoalPolicyFlank@@VCombatPathingSearchPolicyFlank@@@@,0x0,8,8,same count; differing slots 5,
+.?AV?$EntryDB@UDBTraits@BSModelDB@@@BSResource@@,0x0,6,6,same count; differing slots 5,
+.?AV?$EntryDB@UDBTraits@ScaleformFile@@@BSResource@@,0x0,6,6,same count; differing slots 5,
+.?AV?$GRefCountBase@VGFxState@@$01@@,0x0,1,1,same count; differing slots 0,
+.?AV?$NiTMap@KPEAVBSNiUpdateTracker@@@@,0x0,7,7,same count; differing slots 6,
+.?AV?$NiTPointerMap@I_N@@,0x0,7,7,same count; differing slots 6,
+.?AV?$NiTPointerMap@PEAVNiNode@@I@@,0x0,7,7,same count; differing slots 6,
+.?AV?$NiTPointerMap@PEBVNiObject@@I@@,0x0,7,7,same count; differing slots 6,
+.?AVBSBoneMap@@,0x0,39,39,same count; differing slots 0,
+.?AVBSDecalPlacementVectorExtraData@@,0x0,39,39,same count; differing slots 23,
+.?AVBSDistantObjectLargeRefExtraData@@,0x0,39,39,same count; differing slots 0,
+.?AVBSDistantTreeShader@@,0x0,10,10,same count; differing slots 2,
+.?AVBSGamerProfile@@,0x0,6,8,+2 slot(s); first difference at index 5; old slots from 5 reappear shifted by 2: False,5
+.?AVBSMultiBoundOBB@@,0x0,47,47,same count; differing slots 39,
+.?AVBSMultiBoundShape@@,0x0,47,47,same count; differing slots 0,
+.?AVBSOcclusionBox@@,0x0,39,39,same count; differing slots 0,
+.?AVBSPSysArrayEmitter@@,0x0,46,46,same count; differing slots 0,
+.?AVBSParentVelocityModifier@@,0x0,42,42,same count; differing slots 39,
+.?AVBSParticleShader@@,0x0,10,10,same count; differing slots 6,
+.?AVBSParticleSystemManager@@,0x0,62,62,same count; differing slots 23,
+.?AVBSPortalGraphEntry@@,0x0,2,2,same count; differing slots 0,
+.?AVBSReference@@,0x0,37,37,same count; differing slots 0,
+.?AVBSSaveDataSystemUtility@@,0x0,18,24,+6 slot(s); first difference at index 5; old slots from 5 reappear shifted by 6: False,5
+.?AVBSScaleformMovieLoadTask@@,0x0,13,107,+94 slot(s); first difference at index 9; old slots from 9 reappear shifted by 94: False,9
+.?AVBSSegmentedTriShape@@,0x0,60,60,"same count; differing slots 0,23,52",
+.?AVBSSubIndexLandTriShape@@,0x0,56,56,same count; differing slots 52,
+.?AVBSSubIndexTriShape@@,0x0,56,56,"same count; differing slots 0,23,52",
+.?AVBSSystemUtility@@,0x0,19,20,+1 slot(s); first difference at index 2; old slots from 2 reappear shifted by 1: True,2
+.?AVBSUserContentSearcherAgent@BSPlatform@@,0x0,13,16,+3 slot(s); first difference at index 6; old slots from 6 reappear shifted by 3: False,6
+.?AVBSWin32GamerProfile@@,0x0,6,8,+2 slot(s); first difference at index 5; old slots from 5 reappear shifted by 2: False,5
+.?AVBSWin32MouseDevice@@,0x0,10,10,same count; differing slots 0,
+.?AVBSWin32SaveDataSystemUtility@@,0x0,18,24,+6 slot(s); first difference at index 5; old slots from 5 reappear shifted by 6: False,5
+.?AVBSWin32SystemUtility@@,0x0,19,20,+1 slot(s); first difference at index 2; old slots from 2 reappear shifted by 1: True,2
+.?AVBSXFlags@@,0x0,39,39,same count; differing slots 0,
+.?AVBarterMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVBleedoutCameraState@@,0x20,5,7,+2 slot(s); first difference at index 4; old slots from 4 reappear shifted by 2: True,4
+.?AVBookMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVConsole@@,0x0,9,9,same count; differing slots 8,
+.?AVConsoleNativeUIMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVContainerMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVCraftingMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVCreditsMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVCursorMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVCursorMenu@@,0x30,6,8,+2 slot(s); first difference at index 3; old slots from 3 reappear shifted by 2: False,3
+.?AVDescriptionBox@@,0x0,14,14,same count; differing slots 1,
+.?AVDialogueMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVDragonCameraState@@,0x20,5,7,+2 slot(s); first difference at index 4; old slots from 4 reappear shifted by 2: True,4
+.?AVFaderMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVFavoritesMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVFavoritesMenu@@,0x30,6,8,+2 slot(s); first difference at index 2; old slots from 2 reappear shifted by 2: False,2
+.?AVFirstPersonState@@,0x20,5,7,+2 slot(s); first difference at index 4; old slots from 4 reappear shifted by 2: True,4
+.?AVFreeCameraState@@,0x20,5,7,+2 slot(s); first difference at index 4; old slots from 4 reappear shifted by 2: True,4
+.?AVFxDelegate@@,0x0,2,2,same count; differing slots 0,
+.?AVGFxLog@@,0x0,2,2,same count; differing slots 0,
+.?AVGFxState@@,0x0,1,1,same count; differing slots 0,
+.?AVGiftMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVHeldStateHandler@@,0x0,7,9,+2 slot(s); first difference at index 4; old slots from 4 reappear shifted by 2: True,4
+.?AVHorseCameraState@@,0x20,5,7,+2 slot(s); first difference at index 4; old slots from 4 reappear shifted by 2: True,4
+.?AVICopyableCallable@?$FunctionImpl@UCopyable@attrib@detail@bnet_std@@$$A6AX$$QEAU?$CallbackParams@V?$UniquePtr@VCollection@Mods@bnet@@@bnet@@VHttpResponseInfo@2@@bnet@@@Z@detail@bnet_std@@,0x0,4,4,same count; differing slots 0,
+.?AVICopyableCallable@?$FunctionImpl@UCopyable@attrib@detail@bnet_std@@$$A6AXXZ@detail@bnet_std@@,0x0,4,4,same count; differing slots 0,
+.?AVIMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVImageSpaceEffectFullScreenBlur@@,0x0,10,10,same count; differing slots 1,
+.?AVInputHandler@LocalMapMenu@@,0x0,6,8,+2 slot(s); first difference at index 3; old slots from 3 reappear shifted by 2: True,3
+.?AVInputHandler@MarketplaceMenu@@,0x0,6,8,+2 slot(s); first difference at index 3; old slots from 3 reappear shifted by 2: True,3
+.?AVInventory3DManager@@,0x0,6,8,+2 slot(s); first difference at index 3; old slots from 3 reappear shifted by 2: False,3
+.?AVInventoryMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVJournalMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVJournalMenu@@,0x30,6,8,+2 slot(s); first difference at index 3; old slots from 3 reappear shifted by 2: False,3
+.?AVKinectMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVLevelUpMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVLoadWaitSpinner@@,0x0,9,9,same count; differing slots 8,
+.?AVLoadingMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVLockpickingMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVLockpickingMenu@@,0x30,6,8,+2 slot(s); first difference at index 1; old slots from 1 reappear shifted by 2: False,1
+.?AVMagicMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVMainMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVMapInputHandler@@,0x0,6,8,+2 slot(s); first difference at index 3; old slots from 3 reappear shifted by 2: False,3
+.?AVMapLookHandler@@,0x0,6,8,+2 slot(s); first difference at index 3; old slots from 3 reappear shifted by 2: True,3
+.?AVMapMoveHandler@@,0x0,6,8,+2 slot(s); first difference at index 3; old slots from 3 reappear shifted by 2: False,3
+.?AVMapZoomHandler@@,0x0,6,8,+2 slot(s); first difference at index 3; old slots from 3 reappear shifted by 2: False,3
+.?AVMarketplaceBundleContent@@,0x0,13,15,+2 slot(s); first difference at index 1; old slots from 1 reappear shifted by 2: False,1
+.?AVMarketplaceContent@@,0x0,13,15,+2 slot(s); first difference at index 1; old slots from 1 reappear shifted by 2: False,1
+.?AVMarketplaceContentCollection@@,0x0,13,15,+2 slot(s); first difference at index 1; old slots from 1 reappear shifted by 2: False,1
+.?AVMarketplaceMenu@@,0x0,9,9,"same count; differing slots 4,5,8",
+.?AVMenuEventHandler@@,0x0,6,8,+2 slot(s); first difference at index 3; old slots from 3 reappear shifted by 2: False,3
+.?AVMessageBoxMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVMistMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVMistMenu@@,0x48,6,8,+2 slot(s); first difference at index 3; old slots from 3 reappear shifted by 2: True,3
+.?AVModManagerMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVModManagerMenu@@,0x30,6,8,+2 slot(s); first difference at index 3; old slots from 3 reappear shifted by 2: False,3
+.?AVMovementPathManagerAgentStaticAvoider@@,0x0,13,13,same count; differing slots 12,
+.?AVMovementTweenerArbiter@@,0x0,18,18,same count; differing slots 14,
+.?AVNiAccumulator@@,0x0,42,42,same count; differing slots 0,
+.?AVNiAmbientLight@@,0x0,53,53,same count; differing slots 0,
+.?AVNiBSplineFloatInterpolator@@,0x0,66,66,same count; differing slots 0,
+.?AVNiBooleanExtraData@@,0x0,39,39,same count; differing slots 0,
+.?AVNiCollisionData@@,0x0,43,43,same count; differing slots 42,
+.?AVNiDefaultAVObjectPalette@@,0x0,42,42,same count; differing slots 23,
+.?AVNiGeometry@@,0x0,59,59,same count; differing slots 0,
+.?AVNiIntegerExtraData@@,0x0,39,39,same count; differing slots 0,
+.?AVNiLightColorController@@,0x0,62,62,same count; differing slots 39,
+.?AVNiLookAtInterpolator@@,0x0,57,57,same count; differing slots 37,
+.?AVNiPSysDragFieldModifier@@,0x0,42,42,same count; differing slots 37,
+.?AVNiPSysRadialFieldModifier@@,0x0,42,42,same count; differing slots 37,
+.?AVNiParticlesData@@,0x0,41,41,same count; differing slots 24,
+.?AVNiSkinPartition@@,0x0,38,38,same count; differing slots 0,
+.?AVNiSwitchNode@@,0x0,62,62,same count; differing slots 0,
+.?AVNiTimeController@@,0x0,47,47,same count; differing slots 0,
+.?AVNiTransformData@@,0x0,37,37,same count; differing slots 24,
+.?AVOnSale@UI_listEntry@@,0x0,14,14,same count; differing slots 3,
+.?AVPArrayPoint@@,0x0,39,39,same count; differing slots 0,
+.?AVPathFollowerStateFollowPathToParameter@@,0x0,4,4,same count; differing slots 1,
+.?AVPlayerCharacter@@,0x2D8,,2,subobject vtable present in one version only,
+.?AVPlayerInputHandler@@,0x0,5,7,+2 slot(s); first difference at index 4; old slots from 4 reappear shifted by 2: True,4
+.?AVQueuedHandles@BSTextureDB@@,0x0,19,19,same count; differing slots 0,
+.?AVQueuedHandles@BSTextureDB@@,0x38,3,3,same count; differing slots 0,
+.?AVRaceSexMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVRaceSexMenu@@,0x30,6,8,+2 slot(s); first difference at index 3; old slots from 3 reappear shifted by 2: True,3
+.?AVRemapHandler@JournalInputMapping@@,0x0,2,2,same count; differing slots 1,
+.?AVResults@NiPick@@,0x0,1,1,same count; differing slots 0,
+.?AVSafeZoneMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVSkyrimVM@@,0x180,2,2,same count; differing slots 1,
+.?AVSkyrimVM@@,0x188,2,2,same count; differing slots 1,
+.?AVSkyrimVM@@,0x190,2,2,same count; differing slots 1,
+.?AVSkyrimVM@@,0x198,2,2,same count; differing slots 1,
+.?AVSkyrimVM@@,0x1A0,,2,subobject vtable present in one version only,
+.?AVSkyrimVM@@,0x1A8,,2,subobject vtable present in one version only,
+.?AVSleepWaitMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVStatsMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVStatsMenu@@,0x30,6,8,+2 slot(s); first difference at index 3; old slots from 3 reappear shifted by 2: False,3
+.?AVThirdPersonState@@,0x20,5,7,+2 slot(s); first difference at index 4; old slots from 4 reappear shifted by 2: True,4
+.?AVTitleSequenceMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVTrainingMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVTutorialMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVTweenMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVUI_detailsPage@@,0x0,21,21,"same count; differing slots 3,14",
+.?AVUI_listEntry@@,0x0,18,18,same count; differing slots 14,
+.?AVdownload@BSBNETFile@BSPlatform@@,0x0,7,8,+1 slot(s); first difference at index 4; old slots from 4 reappear shifted by 1: False,4
+.?AVloginMenu@LoginMenu@@,0x0,9,9,same count; differing slots 8,
+.?AVmarketplaceDownload@BSBNETFile@BSPlatform@@,0x0,7,8,+1 slot(s); first difference at index 2; old slots from 2 reappear shifted by 1: False,2
