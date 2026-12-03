@@ -27,30 +27,80 @@ Research phase, started 2026-12-03. Documentation only: nothing under `src/` or 
 | New strings | `.rdata` string diff | Amiibo, gesture, sixaxis, Joy-Con settings |
 | SKSE 2.2.3 → 2.3.1 | Source diff | v5 flag + date rule, preload, header offsets |
 | CommonLibSSE-NG `9955ae3` | All `RUNTIME_SSE_1_7_99` markers | 121 markers in 25 files; member-only changes listed |
-| SKSE-Bridge | Code reading of `vmshadow.cpp`, `rtti.cpp`, `patchaudit.cpp`, `idtable.cpp`, `main.cpp` | Coverage table; defects D1–D4 and a vtable-check false positive |
+| SKSE-Bridge | Code reading of `vmshadow.cpp`, `rtti.cpp`, `patchaudit.cpp`, `idtable.cpp`, `main.cpp` | Coverage table; unverified defects D1–D4, V1–V2; gaps G1, R1 |
 | External sources | GitHub, Nexus, Enderal SE repository, news | Enderal SkyrimVM analysis reproduced; CommonLibSSE-GG; licensing effect |
 
-### Confirmed findings not documented elsewhere (as far as the search found)
+### Findings by evidence level
 
-1. Default-object index shift and its silent effect on keyword lookups.
-2. Complete list of changed vtables, including platform/store classes.
-3. Only two polymorphic classes changed base layout.
-4. 1% of call sites move even when the function size is unchanged.
-5. Vtable insertion points cannot be found from Address Library IDs (identical default stubs).
-6. Surviving virtual overrides under new IDs.
+Tags are the same in all three documents. REPORT.md has the evidence for each item; PUBLIC.md repeats the engine
+findings only.
 
-### Potential defects in SKSE-Bridge (documented, not fixed)
+**Confirmed** (verified in the 1.6.1170 and 1.7.104 executables, Address Library files or source code):
 
-| ID | Where | Summary | Evidence |
+| Finding | Where |
+|---|---|
+| Address Library format 2 → 5; 392,538 IDs kept, 35,923 dropped, 42,624 new; 1.7.104 is a relink of 1.7.99 | REPORT 4, PUBLIC 1 |
+| SKSE 2.3 v5 flag and build-date rule; preload since 2.2.7 | REPORT 4.2, 11; PUBLIC 1 |
+| Only `SkyrimVM` (+0x10 at 0x180) and `PlayerCharacter` (+8 at 0x2D8) changed base layout | REPORT 6.2, PUBLIC 2–3 |
+| Engine singleton accesses: SkyrimVM 61 sites 0x200 → 0x210; Player 399 accesses ≥0x2D8 all +8 | REPORT 6.3, PUBLIC 2–3 |
+| 59 vtables changed slot count; input interfaces +2 at slot 2 (from override placement) | REPORT 7, PUBLIC 4 |
+| No `BSScript` class changed slot count | REPORT 7, PUBLIC 2 |
+| Default objects: +1 at 188, +5 at 263 (6 of 8 new entries located) | REPORT 6.5, PUBLIC 5 |
+| 3,438 functions resized; 2,567 call sites mid-instruction and 2,025 retargeted in same-size functions | REPORT 5, PUBLIC 7 |
+| Renumbered virtual overrides (e.g. 42425 → 523968; only opening bytes compared) | REPORT 5.2, PUBLIC 7 |
+| Vtable insertion points cannot be read from Address Library IDs (identical default stubs) | REPORT 7.1, PUBLIC 4 |
+| Switch features (amiibo, gestures, sixaxis) in the PC executable | REPORT 1, PUBLIC short version |
+
+Not found documented elsewhere: the default-object shift, the full changed-vtable list, the two-class base-layout
+result, the call-site rate, the stub problem, the renumbered overrides.
+
+**Reported** (another source, not reproduced here):
+
+| Finding | Source |
+|---|---|
+| Member-only changes: `BSInputEventQueue`, `LookHandler`, `AttackBlockHandler`, menus, `bhkWorld`, `TESTopicInfo`, `CreateGrassParams`, renderer `State` | CommonLibSSE-NG `9955ae3` |
+| 1.7.104 has no layout change relative to 1.7.99 | CommonLibSSE-GG README |
+| Symptoms of the `SkyrimVM::impl` misread; NG 6.5.0 left `impl` at 0x200 | Enderal SE commit 3939ba1 |
+| Upstream CommonLib relicensing date 2026-07-25 | CommonLibSSE-GG README (differs from `cf24ab8`, 2026-08-20, in the local pack) |
+| Licensing holding back MIT plugins | Nexus mod 125447 |
+
+**Strong** (consistent evidence, one gap):
+
+| Finding | Gap |
+|---|---|
+| Player event-source misuse causes the startup hang (1.7 plugin on 1.6) | Cause inferred from layout and from the shadow fix removing it |
+| SKSE 2.3.1 "fix PlayerCharacter functions" = header offset update | Diff baseline is 2.2.3, not 2.2.6 |
+| Global event sources (`ScriptEventSourceHolder`) unaffected | No base or vtable change; members not checked |
+
+**Hypothesis**:
+
+| Finding | Test |
+|---|---|
+| 1.6-built plugin registering player event sinks fails on 1.7 | In-game |
+| New static Papyrus natives are the amiibo functions | Trace native registration |
+| Player shadow costs noticeable time in per-frame plugins | Count `[shadow]` faults per second |
+| 128 equal-count vtables with different slot IDs are folded stubs | Compare slot code |
+| `BSScaleformMovieLoadTask` 13 → 107 slots is a parser artefact | Inspect by hand |
+
+### Unverified defects in SKSE-Bridge (documented, not fixed)
+
+Found by reading this project's source. The logic is as stated; none has been reproduced in game.
+
+| ID | Where | Summary | Supporting evidence |
 |---|---|---|---|
-| D1 | `vmshadow.cpp` `on_exception` | Game code's own interior pointers into the shadow are translated with the plugin's layout | Code reading |
-| D2 | `vmshadow.cpp` `shadow_add_module` | Plugin layout per class is last-writer-wins | Code reading |
-| D3 | Player shadow design | Pointer identity with the real player is lost (`actor == player` is false) | Code reading |
-| D4 | `vmshadow.cpp` `scan_vm_layout` | Player-shadow detection relies on `@RE@@` names and an ID byte pattern anywhere in the file | Code reading |
-| V1 | `rtti.cpp` `rtti_exe_vtable` | Whole-class base list used instead of the subobject's: primary vtables of camera states and input menus wrongly treated as changed, so cross-runtime hooks on them are blocked | Code reading + binary vtable comparison |
-| V2 | `rtti.cpp` `kChanges` | Four changed root interfaces missing (gamer profile, content searcher, marketplace, BNET) | Binary |
-| G1 | Not implemented | Default-object index shift is not handled | Binary + CommonLib |
-| R1 | `idtable.cpp` `known_remaps` | Engine Fixes' verified pair 107551 → 527785 not included | Source + libraries |
+| V1 | `rtti.cpp` `rtti_exe_vtable` | Whole-class base list used instead of the subobject's: primary vtables of camera states and input menus are treated as changed, so cross-runtime hooks on them are blocked | Primary vtables confirmed unchanged in the binaries |
+| D1 | `vmshadow.cpp` `on_exception` | Game code's own interior pointers into the shadow are translated with the plugin's layout | Source only |
+| D2 | `vmshadow.cpp` `shadow_add_module` | Plugin layout per class is last-writer-wins | Source only |
+| D3 | Player shadow design | Pointer identity with the real player is lost (`actor == player` is false) | Source only |
+| D4 | `vmshadow.cpp` `scan_vm_layout` | Player-shadow detection relies on `@RE@@` names and an ID byte pattern anywhere in the file | Source only |
+| V2 | `rtti.cpp` `kChanges` | Four changed root interfaces missing (gamer profile, content searcher, marketplace, BNET) | Binary vtable list |
+
+Gaps (missing coverage, not defects):
+
+| ID | Summary | Evidence |
+|---|---|---|
+| G1 | Default-object index shift is not handled | Binary + CommonLib |
+| R1 | Engine Fixes' pair 107551 → 527785 not in `known_remaps` | Engine Fixes source + both libraries |
 
 ### Open questions
 

@@ -129,9 +129,9 @@ sources. **Confirmed** for the event sources and the SKSE-asserted fields; the r
 
 **The event-source trap.** CommonLib's `player->AddEventSink<BGSActorCellEvent>(sink)` is inline. It computes the
 source address from the player pointer and takes the source's spin lock. Built for one layout and run on the other,
-it locks a field that is not a lock and appends to the wrong list. One observed result is a hang while registering
-event listeners at startup. **Confirmed** for a 1.7-built plugin on 1.6.1170; the opposite direction follows from the
-same layout.
+it locks a field that is not a lock and appends to the wrong list. A startup hang while registering event listeners has
+been observed for a 1.7-built plugin running on 1.6.1170, consistent with this mechanism. **Strong** for that direction
+(layout confirmed, cause inferred); **Hypothesis** for a 1.6-built plugin on 1.7.
 
 ---
 

@@ -14,6 +14,7 @@ Evidence tags used throughout:
 | **Strong** | Several independent sources agree, or consistent binary evidence with one remaining gap |
 | **Reported** | Stated by another developer or project; not reproduced here |
 | **Hypothesis** | Technically plausible explanation still needing a test |
+| **Unverified defect** | Problem in this project's code found by reading its source: the logic is as stated, the effect has not been reproduced in game |
 
 ---
 
@@ -47,8 +48,9 @@ people talk about is the `SkyrimVM` wrapper's layout, not the script engine. **C
 layout of the internal VM not verified.
 
 For SKSE-Bridge: the address translation remains sound for 1.6 → 1.7. The shadow mechanisms address the two
-highest-impact layout changes but only for pointers obtained through the singleton, and the investigation found
-three concrete defects in them and one false-positive defect in the vtable guard (section 14–16). The default-object
+highest-impact layout changes but only for pointers obtained through the singleton. Reading the source found three
+potential defects in them (D1–D3) and a likely false positive in the vtable guard (V1); none is reproduced in game yet
+(sections 14–16). The default-object
 shift is not handled at all and is a good candidate for a generic fix.
 
 ---
@@ -333,7 +335,7 @@ the library assigns their IDs arbitrarily between versions. Overrides settle it:
 |---|---|---|
 | `LookHandler` | Thumbstick override, MouseMove override, default Button | default, **new override (Sixaxis)**, Thumbstick override, MouseMove override, default Button |
 | `MovementHandler` | Thumbstick override, default, Button override | default, default, Thumbstick override, default, Button override |
-| `Inventory3DManager` (menu) | Kinect default (2), Thumbstick (3), MouseMove (4) | Kinect default (2), new (3), new (4), Thumbstick (5), MouseMove (6) |
+| `Inventory3DManager` (menu; 1.6 slots 2–4, 1.7 slots 2–6) | default (Kinect), Thumbstick override, MouseMove override | defaults (2–4), Thumbstick override (5), MouseMove override (6) |
 
 So the gesture and sixaxis slots are 2 and 3, and every 1.6 slot from 2 moved +2. `LookHandler` and the lockpicking
 menu override the new sixaxis slot: gyro look and motion lockpicking. **Confirmed**, and consistent with CommonLibSSE-NG
@@ -396,8 +398,9 @@ The player event sources are the trap. CommonLib's `player->AddEventSink<BGSActo
 computes `player + 0x2D8` and locks the source's spin lock there. A 1.6 plugin on 1.7 locks a field inside the new
 `BSSystemEvent` sink instead, and the sink is appended to the wrong list (or the plugin spins forever). The bridge's
 0.7.2 field case (Rain Extinguishes Fires, 1.7 layout on 1.6) is the mirror image and hung at "Registering event
-listeners". **Confirmed** for the reverse direction in the field; this direction is a **Strong** inference from the
-same layout.
+listeners". The layout is **Confirmed**. Attributing that field hang to this mechanism is **Strong** (the 0.7.2 player
+shadow redirects exactly this access and the hang went away); the 1.6-plugin-on-1.7 direction is a **Hypothesis**
+from the same layout.
 
 Registration through the engine's own `ScriptEventSourceHolder` (global event sources, not on the player) is
 unchanged. **Strong** (no base or vtable change for those classes).
@@ -587,23 +590,23 @@ handler uses the game's layout only if the base register equals `S` exactly; any
 assumed to be one the plugin computed (`on_exception`, `gameWhole` and the `plugin17` fallback). Game code routinely
 derives interior pointers itself: a function called with `this = S` may do `lea rax,[rcx+2E0h]` and then read
 `[rax+8]`. That access has base `S+0x2E0`, is classified as plugin-computed, and for a 1.6 plugin on 1.7 is moved
-+8 again: it reads `real+0x2E8+8` instead of `real+0x2E0+8`. Silent wrong data or a wrong lock. **Confirmed** by code
-reading; not reproduced in game. Applies to both shadow classes; most likely for `PlayerCharacter` because plugins call
++8 again: it reads `real+0x2E8+8` instead of `real+0x2E0+8`. Silent wrong data or a wrong lock. **Unverified defect**:
+the logic is as described in the source; not reproduced in game. Applies to both shadow classes; most likely for `PlayerCharacter` because plugins call
 its virtual and member functions through the singleton.
 
 **D2. Plugin layout per class is last-writer-wins.** `shadow_add_module` sets `g_regions[i].pluginLayout` for every
 module attached to class `i`. With a 1.6 plugin and a 1.7 plugin sharing a shadow class, game-side interior accesses
-use whichever registered last. **Confirmed** by code reading; rare in practice (needs both directions in one session).
+use whichever registered last. **Unverified defect**; rare in practice (needs both directions in one session).
 
 **D3. Pointer identity is broken for `PlayerCharacter`.** Plugins compare actors with the player singleton
 constantly (event filters, hit handlers). With the player shadow on, every such comparison is false, so the plugin
 treats the player as an NPC. The design notes list "pointer comparisons between S and the real object" as not covered,
-but for `PlayerCharacter` it is a functional break, not an edge case. **Confirmed** by code reading; consequence per
-plugin unverified.
+but for `PlayerCharacter` it is a functional break, not an edge case. **Unverified defect**: the comparison result
+follows directly from the design; the consequence per plugin has not been observed.
 
 **D4. Plugin detection for the player shadow keys on RTTI names containing `@RE@@`** (`scan_vm_layout`) and on the
 byte pattern of ID 403521 anywhere in the file, not only in code. Non-CommonLib plugins are not detected; data
-matches can produce false positives. Low impact; the user is asked before enabling.
+matches can produce false positives. **Unverified defect**, low impact; the user is asked before enabling.
 
 ### 15.6 Is it shadowing the right things?
 
@@ -640,8 +643,9 @@ class's base list, not at the subobject that vtable belongs to. Camera states (`
 0 and `MenuEventHandler` at 0x30. Only the secondary vtables changed (section 7); the primary ones did not
 (`ThirdPersonState` 16 slots, `LockpickingMenu`/`JournalMenu`/`RaceSexMenu` 9 slots in both versions). The check
 still flags the primary vtable as changed, so a cross-runtime plugin that hooks `ThirdPersonState::Update` or
-`IMenu::ProcessMessage` on one of these menus has the write blocked. **Confirmed** by code reading plus binary vtable
-comparison; not reproduced in game. Camera plugins commonly hook `ThirdPersonState` virtuals, so this is likely to
+`IMenu::ProcessMessage` on one of these menus has the write blocked. **Unverified defect**: the primary vtables are
+**Confirmed** unchanged in the binaries and the check's logic is as described in the source; the blocked write has not
+been reproduced in game. Camera plugins commonly hook `ThirdPersonState` virtuals, so this is likely to
 matter.
 
 ### 16.4 Vtable list completeness
