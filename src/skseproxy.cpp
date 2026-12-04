@@ -206,6 +206,7 @@ namespace bridge
 			}
 			ReleaseSRWLockShared(&g_lock);
 
+			vt_adapt_refresh();  // adapted vtable copies: pick up hooks other plugins installed since
 			for (const auto& [cb, idx] : targets) {
 				AcquireSRWLockExclusive(&g_lock);
 				auto& l = g_listeners[idx];
@@ -230,6 +231,7 @@ namespace bridge
 			}
 			if (from == "skse" && msg->type == 8) {  // kDataLoaded: most plugins have installed their hooks by now
 				patch_audit_flush("after kDataLoaded");
+				vt_adapt_sync_all("after kDataLoaded");
 				vm_shadow_report("after kDataLoaded");
 				vm_session_reached_game();  // got through startup with the shadow: no reason to re-ask next launch
 			}

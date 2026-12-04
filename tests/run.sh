@@ -13,3 +13,6 @@ ${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -o "$here/build/vtchange_test" 
     "$here/vtchange_test.cpp" "$here/../src/vtchange.cpp"
 "$here/build/vtchange_test"
 python3 -B "$here/real_vtables.py" "$here/build/vtchange_test"
+${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -o "$here/build/shadow_test" \
+    "$here/shadow_test.cpp" "$here/../src/shadowlogic.cpp" "$here/../src/insnlen.cpp"
+"$here/build/shadow_test"

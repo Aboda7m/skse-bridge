@@ -72,4 +72,29 @@ namespace bridge
 		}
 		return nullptr;
 	}
+
+	bool vt_map_slot(const VtableChange& ch, int direction, unsigned s, unsigned& out)
+	{
+		if (!ch.exactInsert || s < ch.insertAt || direction == 0) {
+			out = s;
+			return ch.exactInsert || direction == 0;
+		}
+		if (direction > 0) {  // 1.6 plugin on 1.7: the slots from insertAt moved up
+			out = s + ch.added;
+			return true;
+		}
+		if (s < ch.insertAt + ch.added) {  // 1.7 plugin on 1.6: a slot 1.7.99 added
+			return false;
+		}
+		out = s - ch.added;
+		return true;
+	}
+
+	unsigned vt_plugin_slot_count(const VtableChange& ch, int direction, unsigned gameSlots)
+	{
+		if (direction > 0) {
+			return gameSlots > ch.added ? gameSlots - ch.added : 0;
+		}
+		return direction < 0 ? gameSlots + ch.added : gameSlots;
+	}
 }

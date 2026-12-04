@@ -41,6 +41,12 @@ namespace bridge
 	// statically and count, so the answer is conservative there.
 	[[nodiscard]] const VtableChange* vt_change_for_subobject(const std::vector<VtBase>& bases, std::uint32_t subobjectOffset);
 
+	// Slot mapping between the plugin's layout and the game's for a changed vtable (vtadapt.cpp).
+	// direction +1: plugin built before 1.7.99, game from 1.7.99 on; -1: the reverse.
+	// False when the plugin's slot does not exist in the game (a slot 1.7.99 added, on a 1.6 game).
+	[[nodiscard]] bool     vt_map_slot(const VtableChange& ch, int direction, unsigned pluginSlot, unsigned& gameSlot);
+	[[nodiscard]] unsigned vt_plugin_slot_count(const VtableChange& ch, int direction, unsigned gameSlots);
+
 	// The change affecting any vtable of the class (whole base list). Used to report a plugin class once.
 	[[nodiscard]] const VtableChange* vt_change_for_class(const std::vector<VtBase>& bases);
 }

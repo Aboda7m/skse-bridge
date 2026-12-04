@@ -296,6 +296,9 @@ namespace bridge
 				{ 82331, 524270 },  // BSScaleformManager::IsValidName            (src/RE/B/BSScaleformManager.cpp:21)
 				{ 77235, 524254 },  // BSGraphics::Renderer::RequestWindowResize  (src/RE/R/Renderer.cpp:112)
 				{ 13358, 523463 },  // TES::GetWaterHeight                        (src/RE/T/TES.cpp:209)
+				// SSE Engine Fixes 1.7.99 port (aers/EngineFixesSkyrim64 9cbcdc6 -> eccbc69); 107551 only in 1.6.1170, 527785 only
+				// in 1.7.x Address Libraries (docs/research/1.7-transition, gap R1). [Verified]
+				{ 107551, 527785 },
 			} },
 		};
 		RemapRules out;

@@ -114,6 +114,8 @@ namespace bridge
 	bool         file_exists(const std::wstring& path);
 	std::wstring base_name(std::wstring_view path);
 	bool         iequals(std::wstring_view a, std::wstring_view b);
+	// Committed read/write memory just above SkyrimSE.exe, so `address - exe base` fits the ID tables' offsets.
+	std::uint8_t* alloc_near_exe(std::size_t bytes);
 
 	// ---- pe.cpp : read-only inspection of a DLL file on disk ----
 	struct PeImport
@@ -237,8 +239,10 @@ namespace bridge
 		return p == g ? 0 : (g ? 1 : -1);
 	}
 
+	struct VtableChange;  // vtchange.h
 	struct GameVtableInfo
 	{
+		const VtableChange* change{ nullptr };  // set when `changed`
 		std::string cls;               // class owning the vtable, from SkyrimSE.exe RTTI
 		bool        changed{ false };  // this vtable's subobject is, or derives from, an interface that gained slots in 1.7.99
 		std::string base;              // that interface
@@ -250,6 +254,8 @@ namespace bridge
 	};
 	// False if `vtable` is not preceded by a valid RTTI locator in SkyrimSE.exe.
 	bool rtti_exe_vtable(std::uintptr_t vtable, GameVtableInfo& out);
+	// Base-subobject offsets of a game class from SkyrimSE.exe RTTI ("PlayerCharacter@@"); false if not found.
+	bool rtti_exe_class_bases(const char* exeName, std::vector<std::uint64_t>& out);
 
 	// ---- faultlog.cpp : first-chance exception attribution (log only, never handles) ----
 	void fault_log_install(const std::vector<IdEntry>& installed);
@@ -308,6 +314,14 @@ namespace bridge
 	void patch_audit_allow(const std::string& module, const std::vector<std::pair<std::uint64_t, std::uint64_t>>& sites);
 	void patch_audit_flush(const char* when, const std::string& onlyModule = {});  // logs writes whose protection was never restored, and a summary
 
+	// ---- vtadapt.cpp : vtables that gained slots in 1.7.99, answered in the plugin's layout ----
+	// For a plugin on the other side of 1.7.99: points the IDs of changed vtables the plugin references at a
+	// bridge-owned copy laid out as the plugin expects. Returns the number of IDs redirected.
+	int  vt_adapt_table(std::vector<IdEntry>& table, int direction, const std::wstring& pluginPath, const std::string& module);
+	void vt_adapt_protect(const std::string& module, const void* addr, std::size_t size);  // after a hosted plugin's VirtualProtect
+	void vt_adapt_refresh();                 // before messages reach hosted plugins: copy slots they have not written from the game
+	void vt_adapt_sync_all(const char* when);  // catch writes not followed by a VirtualProtect, and report
+
 	// ---- vmshadow.cpp : EXPERIMENTAL shadow objects (layout translation for classes that grew in 1.7.99) ----
 	enum ShadowClass : int
 	{
@@ -324,6 +338,7 @@ namespace bridge
 		std::vector<std::uint32_t> sites;         // RVAs of those reads
 		unsigned                   playerRefs{ 0 };            // immediates 403521 (PlayerCharacter singleton ID)
 		std::vector<std::string>   playerSinks;                // sinks for player event sources that moved in 1.7.99
+		unsigned                   defaultObjectRefs{ 0 };     // immediates 13894 (BGSDefaultObjectManager::GetSingleton)
 	};
 	VmScan        scan_vm_layout(const std::wstring& path);
 	bool          shadow_init(ShadowClass cls, const Version& game, const std::vector<IdEntry>& gameLib);

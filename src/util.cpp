@@ -320,4 +320,16 @@ namespace bridge
 		}
 		ReleaseSRWLockExclusive(&g_logLock);
 	}
+
+	// Reserve near the exe so offsets from the image base fit in 32 bits (format-5 tables store u32 offsets).
+	std::uint8_t* alloc_near_exe(std::size_t bytes)
+	{
+		const std::uintptr_t start = (exe_base() + exe_size() + 0xFFFF) & ~std::uintptr_t{ 0xFFFF };
+		for (std::uintptr_t a = start; a < exe_base() + 0xF0000000ull; a += 0x10000) {
+			if (void* p = VirtualAlloc(reinterpret_cast<void*>(a), bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)) {
+				return static_cast<std::uint8_t*>(p);
+			}
+		}
+		return nullptr;
+	}
 }

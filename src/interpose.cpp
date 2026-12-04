@@ -441,15 +441,18 @@ namespace bridge
 		{
 			const void* const caller = BRIDGE_RETURN_ADDRESS();
 			ModuleCtx         ctx;
-			if (!(find_ctx(caller, ctx) && ctx.cfg.patchAudit)) {
+			if (!find_ctx(caller, ctx)) {
 				return ::VirtualProtect(addr, size, protect, old);
 			}
-			if (!patch_audit_protect(ctx.name, addr, size, protect)) {
+			if (ctx.cfg.patchAudit && !patch_audit_protect(ctx.name, addr, size, protect)) {
 				SetLastError(ERROR_ACCESS_DENIED);
 				return FALSE;
 			}
 			const BOOL ok = ::VirtualProtect(addr, size, protect, old);
-			patch_audit_after(addr, protect, ok);
+			if (ctx.cfg.patchAudit) {
+				patch_audit_after(addr, protect, ok);
+			}
+			vt_adapt_protect(ctx.name, addr, size);  // a write into an adapted vtable copy goes on to the game's slot
 			return ok;
 		}
 

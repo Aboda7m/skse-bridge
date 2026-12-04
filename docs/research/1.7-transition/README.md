@@ -95,10 +95,21 @@ Found by reading this project's source. The logic is as stated; none has been re
 | D4 | `vmshadow.cpp` `scan_vm_layout` | Player-shadow detection relies on `@RE@@` names and an ID byte pattern anywhere in the file | Source only |
 | V2 | `rtti.cpp` `kChanges` | Four changed root interfaces missing (gamer profile, content searcher, marketplace, BNET) | Binary vtable list |
 
-Fixed in 0.8.0 development, not yet tested in game: **V1** (`src/vtchange.cpp`, per-subobject rule) and **V2** (the four
-interfaces added; their insertion points are unknown, so every slot is treated as moved). `tests/real_vtables.py` checks
-the rule on all 7,879 vtables present in both executables: it flags exactly the 56 that grew (one parser artefact
-excluded); the rule up to 0.7.4 also flagged 18 that did not change.
+Status in 0.8.2 (not yet tested in game unless stated):
+
+| ID | Status |
+|---|---|
+| V1 | Fixed (`src/vtchange.cpp`, per-subobject rule). `tests/real_vtables.py`: flags exactly the 56 vtables that grew; the old rule also flagged 18 unchanged. **Seen in the field** with 0.7.3: RTL-SUPPORT-NG 1.3.5 had `MistMenu`, `CursorMenu`, `JournalMenu` slots 4/5 BLOCKED; both executables have the same function IDs there. |
+| V2 | Fixed: four interfaces added; insertion points unknown, so every slot is treated as moved (never adapted). |
+| D1 | Mitigated: game-code accesses through a shadow pointer are resolved from the base-subobject offset of the register (game RTTI): game layout for the whole object and shared bases, plugin layout for bases only the plugin's layout has, per-thread hint for pointers inside one, otherwise logged as ambiguous (`src/shadowlogic.cpp`, `tests/shadow_test.cpp`). |
+| D2 | Detected: plugins with both layouts on one shadow are logged; game-side accesses then use the layout of the plugin that last ran on that thread, else are refused. |
+| D3 | Not fixable without a design change: logged when a player shadow attaches. |
+| D4 | Hardened: the player singleton ID counts in code sections only; sink names must be complete RTTI type names. |
+| G1 | Detection only: plugins referencing `BGSDefaultObjectManager::GetSingleton` on the other side of 1.7.99 are logged. |
+| R1 | Fixed: 107551 → 527785 in `known_remaps`. |
+
+Also new in 0.8.2: vtables that gained slots are adapted for hooks instead of refused (`src/vtadapt.cpp`); the slot
+mapping is checked on 329 slots of both executables (`tests/real_vtables.py`).
 
 Gaps (missing coverage, not defects):
 

@@ -15,7 +15,10 @@ namespace bridge
 {
 	namespace
 	{
-		constexpr Version kHostVersion{ { 0, 7, 3, 0 } };
+#if !defined(SKB_VERSION_MAJOR) || !defined(SKB_VERSION_MINOR) || !defined(SKB_VERSION_PATCH)
+#	error "SKB_VERSION_* are set by xmake.lua from set_version(); build with xmake"
+#endif
+		constexpr Version kHostVersion{ { SKB_VERSION_MAJOR, SKB_VERSION_MINOR, SKB_VERSION_PATCH, 0 } };
 
 		struct Config
 		{
@@ -34,6 +37,7 @@ namespace bridge
 			bool                      messagingFanout{ true };
 			bool                      patchAudit{ true };
 			bool                      patchGuard{ true };
+			bool                      vtableAdapt{ true };  // [Compatibility] vtable_adapt: changed vtables in the plugin's layout
 			bool                      presentPluginPath{ true };
 			bool                      cosaveMux{ true };
 			bool                      inferRemaps{ false };
@@ -145,6 +149,7 @@ namespace bridge
 			c.messagingFanout = ini_bool(ini, L"Compatibility", L"messaging_fanout", true);
 			c.patchAudit = ini_bool(ini, L"Diagnostics", L"patch_audit", true);
 			c.patchGuard = ini_bool(ini, L"Compatibility", L"patch_guard", true);
+			c.vtableAdapt = ini_bool(ini, L"Compatibility", L"vtable_adapt", true);
 			c.presentPluginPath = ini_bool(ini, L"Compatibility", L"present_plugin_path", true);
 			c.cosaveMux = ini_bool(ini, L"Compatibility", L"cosave_multiplex", true);
 			c.inferRemaps = ini_bool(ini, L"Translate", L"infer_renumbered", false);
@@ -156,8 +161,8 @@ namespace bridge
 			logf("config: translate=%d legacy_runtime=%s spoof_skse_runtime=%d id_table=%d force=%d address_library=%s",
 				c.translate ? 1 : 0, c.spoof.str('.').c_str(), c.spoofSkseRuntime ? 1 : 0, c.idTable ? 1 : 0, c.force ? 1 : 0,
 				c.addressLibrary.empty() ? "(auto)" : narrow(c.addressLibrary).c_str());
-			logf("config: verify_ids=%d rtti_scan=%d fault_log=%d patch_audit=%d messaging_fanout=%d patch_guard=%d", c.verifyIds ? 1 : 0,
-				c.rttiScan ? 1 : 0, c.faultLog ? 1 : 0, c.patchAudit ? 1 : 0, c.messagingFanout ? 1 : 0, c.patchGuard ? 1 : 0);
+			logf("config: verify_ids=%d rtti_scan=%d fault_log=%d patch_audit=%d messaging_fanout=%d patch_guard=%d vtable_adapt=%d", c.verifyIds ? 1 : 0,
+				c.rttiScan ? 1 : 0, c.faultLog ? 1 : 0, c.patchAudit ? 1 : 0, c.messagingFanout ? 1 : 0, c.patchGuard ? 1 : 0, c.vtableAdapt ? 1 : 0);
 			logf("config: present_plugin_path=%d cosave_multiplex=%d vm_shadow=%d ask_on_startup=%d", c.presentPluginPath ? 1 : 0,
 				c.cosaveMux ? 1 : 0, c.vmShadow ? 1 : 0, c.vmAsk ? 1 : 0);
 			return c;
@@ -667,6 +672,12 @@ namespace bridge
 					logf("  PlayerCharacter: %u reference(s) to the singleton ID; sinks for player event sources that moved in 1.7.99: %s (layout %s)",
 						vs.playerRefs, sinks.c_str(), plugin17 ? "1.7" : "1.6");
 				}
+				if (vs.defaultObjectRefs && plugin17 != game17) {
+					logf("  default objects: %u reference(s) to BGSDefaultObjectManager::GetSingleton. 1.7.99 inserted default objects at index "
+						 "188 (+1) and 264 (+5): a plugin reading them by index from 188 on gets a different form (G1; not translated, "
+						 "check this plugin's features that use default keywords/forms).",
+						vs.defaultObjectRefs);
+				}
 				wantVm = vs.idRefs && plugin17 != game17;
 				wantPlayer = vs.playerRefs && !vs.playerSinks.empty() && plugin17 != game17;
 				if (vs.idRefs && !wantVm) {
@@ -805,6 +816,14 @@ namespace bridge
 						pf.globalRules.size(), own.size(), hasOverlay ? narrow(overlay).c_str() : "no overlay");
 					TableStats st;
 					auto       table = build_legacy_table(targetLib->entries, pf.entries, rules, st);
+					SKB_TRACE_DO(trace::table_dump(narrow(file), targetLib->entries, pf.entries, table));
+					logf("  table: %zu rows, %zu translated, %zu missing (poisoned), %zu remap rule(s) applied", st.rows, st.translated,
+						st.missing, st.overlaid);
+					write_missing_report(plan.target, *targetLib, pf);
+					check_ids(c.legacyDir + L"compat\\" + stem + L".check", targetLib->entries, table);
+					if (c.verifyIds) {
+						verify_table(table);  // before the bridge's own redirections below, which point outside the exe on purpose
+					}
 					for (int k = 0; k < kShadowClassCount; ++k) {
 						if (!(shadowMask & (1u << k))) {
 							continue;
@@ -817,13 +836,8 @@ namespace bridge
 							}
 						}
 					}
-					SKB_TRACE_DO(trace::table_dump(narrow(file), targetLib->entries, pf.entries, table));
-					logf("  table: %zu rows, %zu translated, %zu missing (poisoned), %zu remap rule(s) applied", st.rows, st.translated,
-						st.missing, st.overlaid);
-					write_missing_report(plan.target, *targetLib, pf);
-					check_ids(c.legacyDir + L"compat\\" + stem + L".check", targetLib->entries, table);
-					if (c.verifyIds) {
-						verify_table(table);
+					if (c.vtableAdapt && pf.ok) {
+						vt_adapt_table(table, direction, path, narrow(file));
 					}
 					ic.mapping = make_mapping(table);
 					ic.mappingBytes = table.size() * sizeof(IdEntry);
@@ -939,6 +953,7 @@ namespace bridge
 			}
 			if (ic.patchAudit) {
 				patch_audit_flush("after SKSEPlugin_Load", narrow(file));
+				vt_adapt_sync_all("after SKSEPlugin_Load");
 			}
 		}
 	}
@@ -981,7 +996,13 @@ extern "C"
 	{
 		using namespace bridge;
 		log_open();
-		logf("SKSE-Bridge %s (legacy plugin host)", kHostVersion.str('.').c_str());
+		logf("SKSE-Bridge %s (legacy plugin host), built %s %s%s", kHostVersion.str('.').c_str(), __DATE__, __TIME__,
+#ifdef SKB_TRACE
+			" [TRACE BUILD]"
+#else
+			""
+#endif
+		);
 		if (!skse) {
 			logf("ERROR: null SKSE interface");
 			return false;

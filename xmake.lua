@@ -2,7 +2,7 @@
 set_xmakever('2.8.2')
 
 set_project('SKSE-Bridge')
-set_version('0.8.0')
+set_version('0.8.2')  -- the only place the version is set: passed to the code as SKB_VERSION_* (main.cpp)
 set_languages('c++20')
 set_warnings('allextra')
 set_encodings('utf-8')
@@ -34,6 +34,13 @@ target('SKSE-Bridge')
     add_files('src/*.cpp')
     add_headerfiles('src/*.h')
     add_defines('UNICODE', '_UNICODE')
+    -- Host version from set_version() above, so the log and SKSEPlugin_Version always match the build.
+    on_load(function(target)
+        local v = (target:version() or '0.0.0'):split('%.')
+        for i, key in ipairs({ 'MAJOR', 'MINOR', 'PATCH' }) do
+            target:add('defines', 'SKB_VERSION_' .. key .. '=' .. (tonumber(v[i]) or 0))
+        end
+    end)
     if has_config('trace') then
         add_defines('SKB_TRACE=1')
     end

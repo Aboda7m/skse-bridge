@@ -150,6 +150,7 @@ namespace bridge
 		out.subobject = col->offset;
 		if (const VtableChange* ch = vt_change_for_subobject(bases, col->offset)) {
 			out.changed = true;
+			out.change = ch;
 			out.base = ch->cls;
 			out.insertAt = ch->insertAt;
 			out.added = ch->added;
@@ -158,6 +159,52 @@ namespace bridge
 			out.otherSubobjectChanged = true;
 		}
 		return true;
+	}
+
+	// Base-subobject offsets of a game class (mdisp of every base, the class itself = 0), from SkyrimSE.exe RTTI.
+	// exeName is the stripped RTTI name ("PlayerCharacter@@"). Scans the exe's data sections once per call.
+	bool rtti_exe_class_bases(const char* exeName, std::vector<std::uint64_t>& out)
+	{
+		out.clear();
+		Image img;
+		img.base = exe_base();
+		img.size = exe_size();
+		const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(img.base);
+		const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(img.base + dos->e_lfanew);
+		const auto* sec = IMAGE_FIRST_SECTION(nt);
+		const std::string want = std::string(".?AV") + exeName, wantU = std::string(".?AU") + exeName;
+		for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
+			const auto& s = sec[i];
+			if ((s.Characteristics & IMAGE_SCN_MEM_EXECUTE) || !(s.Characteristics & IMAGE_SCN_CNT_INITIALIZED_DATA)) {
+				continue;
+			}
+			const std::uint32_t end = s.VirtualAddress + s.Misc.VirtualSize;
+			for (std::uint32_t rva = (s.VirtualAddress + 3) & ~3u; rva + sizeof(COL) <= end; rva += 4) {
+				const COL* col = img.at<COL>(rva);
+				if (!col || col->signature != 1 || col->offset != 0 || static_cast<std::uint64_t>(col->self) != rva) {
+					continue;
+				}
+				const std::string n = img.name_at(static_cast<std::uint32_t>(col->typeDescriptor) + 16);
+				if (n != want && n != wantU) {
+					continue;
+				}
+				const CHD* chd = img.at<CHD>(static_cast<std::uint32_t>(col->classDescriptor));
+				if (!chd || chd->numBaseClasses > 256) {
+					return false;
+				}
+				for (std::uint32_t b = 0; b < chd->numBaseClasses; ++b) {
+					const auto* entry = img.at<std::int32_t>(static_cast<std::uint32_t>(chd->baseClassArray) + 4ull * b);
+					const BCD*  bcd = entry ? img.at<BCD>(static_cast<std::uint32_t>(*entry)) : nullptr;
+					if (bcd && bcd->pdisp == -1 && bcd->mdisp >= 0) {
+						out.push_back(static_cast<std::uint64_t>(bcd->mdisp));
+					}
+				}
+				std::sort(out.begin(), out.end());
+				out.erase(std::unique(out.begin(), out.end()), out.end());
+				return !out.empty();
+			}
+		}
+		return false;
 	}
 
 	int scan_rtti(HMODULE mod, const std::string& modName, int direction)

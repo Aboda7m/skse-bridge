@@ -14,10 +14,23 @@
 // has created its VM, exactly like the real global.
 //
 // Limits: only pointers that come from that ID are covered. A SkyrimVM* the game passes in (hook arguments) is the
-// real object and is not translated. If game code touches S (a plugin passed it on), the access is mapped with the
-// plugin's layout and logged as such. Instructions whose address the decoder cannot resolve are logged and left to
-// fault (no guessing).
+// real object and is not translated.
+//
+// Game code on S (the plugin passed S, or a pointer into it, to a game function), 0.8.2: the base register's offset
+// decides (shadowlogic.cpp resolve_game). The whole object, or a base both layouts place the same: the game's own
+// layout. A base subobject only the plugin's layout has (PlayerCharacter's event sources on the other side of the
+// insertion): the plugin passed it in, so it is moved with the plugin's layout and the game's displacement is kept.
+// Anything else is logged as ambiguous. Up to 0.8.0 every interior pointer used the plugin's layout (defect D1).
+//
+// Safety rules (0.8.2): an instruction is redirected only when the bridge knows what it does with the pointer
+// register. It is refused (left to fault, so the game stops instead of writing the wrong memory) when it stores the
+// pointer register itself, exchanges it, or writes it implicitly (mul/div/cmpxchg on RAX/RDX). After the single step
+// the register is put back by what the instruction did: a load into it keeps the loaded value; otherwise it returns
+// to shadow space, moved by the same amount (string instructions, element by element under REP). Up to two shadow
+// operands per instruction. Reads of a member that does not exist (or of an object not created yet) see zeros;
+// writes to it are discarded.
 #include "common.h"
+#include "shadowlogic.h"
 #include "trace.h"
 
 #include <algorithm>
@@ -36,6 +49,7 @@ namespace bridge
 		struct ClassDef
 		{
 			const char*   name;
+			const char*   exeName;   // RTTI name in SkyrimSE.exe, for the base-subobject offsets
 			std::uint64_t id;        // Address Library ID of the global holding the object pointer (same in 1.6 and 1.7)
 			std::uint64_t insertAt;
 			std::uint64_t inserted;
@@ -43,24 +57,27 @@ namespace bridge
 		};
 		constexpr ClassDef kClasses[kShadowClassCount] = {
 			// RELOCATION_ID(514315, 400475) SkyrimVM**; two amiibo sinks at 0x180 (alloc 0x8978 -> 0x8988) [Verified]
-			{ "SkyrimVM", 400475, 0x180, 0x10, 0x9000 },
+			{ "SkyrimVM", "SkyrimVM@@", 400475, 0x180, 0x10, 0x9000 },
 			// RELOCATION_ID(517014, 403521) NiPointer<PlayerCharacter>*; BSTEventSink<BSSystemEvent> at 0x2D8, everything
 			// after +8 (event sources 0x2D8/0x330/0x388 -> 0x2E0/0x338/0x390, runtime data 0x3D8 -> 0x3E0) [NG 16.9.0]
-			{ "PlayerCharacter", 403521, 0x2D8, 0x8, 0x2000 },
+			{ "PlayerCharacter", "PlayerCharacter@@", 403521, 0x2D8, 0x8, 0x2000 },
 		};
 
 		struct Region
 		{
-			std::uint8_t*  base{ nullptr };  // page 0: C (readable cell holding S), page 1: G, then S, then dummy page
+			// page 0: C (readable cell holding S), page 1: G, then S, then Z (zero, read-only), then W (write scratch)
+			std::uint8_t*  base{ nullptr };
 			std::uint8_t*  cell{ nullptr };
 			std::uint8_t*  g{ nullptr };
 			std::uint8_t*  s{ nullptr };
-			std::uint8_t*  dummy{ nullptr };
+			std::uint8_t*  zero{ nullptr };
+			std::uint8_t*  scratch{ nullptr };
 			std::size_t    sBytes{ 0 };
 			std::size_t    total{ 0 };
 			std::uintptr_t realGlobal{ 0 };  // exe + offset of the class ID in the game's library
 			bool           ready{ false };
-			int            pluginLayout{ -1 };  // layout of the plugins using this shadow (1 = 1.7), for game-side interior accesses
+			int            pluginLayout{ -1 };  // 0 = 1.6, 1 = 1.7, -2 = plugins with both layouts use this shadow
+			shadow::Layout layout;
 		} g_regions[kShadowClassCount];
 
 		struct ModLayout
@@ -98,15 +115,23 @@ namespace bridge
 		std::map<std::pair<std::string, std::uint64_t>, Stat> g_stats;  // (class/module, plugin offset)
 		unsigned                                              g_logged = 0;
 
+		// Registers redirected for the instruction now single-stepping (at most two shadow operands per instruction).
+		struct Redirect
+		{
+			int     reg{ -1 };
+			DWORD64 orig{ 0 };
+			DWORD64 expect{ 0 };
+		};
 		struct Pending
 		{
-			bool          active{ false };
-			int           reg{ -1 };
-			DWORD64       orig{ 0 };
-			DWORD64       expect{ 0 };
+			int            n{ 0 };
+			Redirect       r[2];
+			shadow::Insn   insn;
+			DWORD64        rip{ 0 };
 		};
-		thread_local Pending t_pending;
-		thread_local int     t_lastLayout = -1;  // 0 = 1.6 layout, 1 = 1.7 layout
+		thread_local Pending      t_pending;
+		thread_local int          t_lastLayout = -1;  // 0 = 1.6 layout, 1 = 1.7 layout
+		thread_local std::int64_t t_hint[kShadowClassCount] = { -1, -1 };  // plugin-passed base, per class (resolve_game)
 
 		DWORD64* reg_ptr(CONTEXT* c, int r)
 		{
@@ -131,73 +156,6 @@ namespace bridge
 			}
 		}
 
-		// Registers that form the memory operand of the instruction at `ip`. Covers legacy prefixes, REX, VEX (C4/C5),
-		// 1-byte, 0F, 0F38 and 0F3A opcodes with a ModRM operand, and string instructions (RSI/RDI). Returns false for
-		// forms without a register base (RIP-relative, absolute) or that it does not recognise.
-		bool operand_regs(const std::uint8_t* ip, int& base, int& index, int& scale)
-		{
-			base = index = -1;
-			scale = 1;
-			const std::uint8_t* p = ip;
-			for (int i = 0; i < 14; ++i, ++p) {
-				const std::uint8_t b = *p;
-				if (b == 0x26 || b == 0x2E || b == 0x36 || b == 0x3E || b == 0x64 || b == 0x65 || b == 0x66 || b == 0x67 || b == 0xF0 || b == 0xF2 || b == 0xF3) {
-					continue;
-				}
-				break;
-			}
-			std::uint8_t rex = 0;
-			if ((*p & 0xF0) == 0x40) {
-				rex = *p++;
-			}
-			bool rexB = rex & 1, rexX = rex & 2;
-			if (*p == 0xC5) {  // 2-byte VEX: no X/B extension
-				p += 2;
-				rexB = rexX = false;
-				++p;  // opcode
-			} else if (*p == 0xC4) {
-				const std::uint8_t b1 = p[1];
-				rexX = !(b1 & 0x40);
-				rexB = !(b1 & 0x20);
-				p += 3;
-				++p;  // opcode
-			} else if (*p == 0x0F) {
-				++p;
-				if (*p == 0x38 || *p == 0x3A) {
-					++p;
-				}
-				++p;
-			} else {
-				const std::uint8_t op = *p++;
-				if (op >= 0xA4 && op <= 0xAF) {  // movs/cmps/stos/lods/scas: RSI and/or RDI
-					base = 6;
-					index = 7;
-					return true;
-				}
-				if (op >= 0xA0 && op <= 0xA3) {
-					return false;  // moffs
-				}
-			}
-			const std::uint8_t modrm = *p++;
-			const int          mod = modrm >> 6, rm = modrm & 7;
-			if (mod == 3) {
-				return false;
-			}
-			if (rm == 4) {
-				const std::uint8_t sib = *p++;
-				const int          sbase = sib & 7, sidx = (sib >> 3) & 7;
-				scale = 1 << (sib >> 6);
-				index = (sidx | (rexX ? 8 : 0)) == 4 ? -1 : (sidx | (rexX ? 8 : 0));
-				base = (sbase == 5 && mod == 0) ? -1 : (sbase | (rexB ? 8 : 0));
-				return base >= 0 || index >= 0;
-			}
-			if (rm == 5 && mod == 0) {
-				return false;  // RIP-relative
-			}
-			base = rm | (rexB ? 8 : 0);
-			return true;
-		}
-
 		const ModLayout* mod_for(std::uintptr_t ip)
 		{
 			for (const auto& m : g_mods) {
@@ -208,29 +166,22 @@ namespace bridge
 			return nullptr;
 		}
 
-		// Plugin-layout offset -> this runtime's offset; false when the member does not exist here.
-		bool map_offset(const ClassDef& k, std::uint64_t o, bool plugin17, std::uint64_t& out)
+		// Readable bytes at `ip`, up to the 15 an instruction can have: never read past the end of the code's region
+		// inside the exception handler.
+		std::size_t code_avail(DWORD64 ip)
 		{
-			if (plugin17 == g_game17 || o < k.insertAt) {
-				out = o;
-				return true;
+			MEMORY_BASIC_INFORMATION mbi{};
+			if (!VirtualQuery(reinterpret_cast<const void*>(ip), &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) {
+				return 0;
 			}
-			if (!plugin17) {  // 1.6 plugin on 1.7: everything from insertAt moved up
-				out = o + k.inserted;
-				return true;
-			}
-			if (o < k.insertAt + k.inserted) {  // 1.7 plugin on 1.6: the inserted member does not exist
-				return false;
-			}
-			out = o - k.inserted;
-			return true;
+			const auto end = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+			return static_cast<std::size_t>(std::min<std::uintptr_t>(15, end - static_cast<std::uintptr_t>(ip)));
 		}
 
 		// The register that holds the pointer the instruction dereferences (base, else a scale-1 index), or -1.
-		int pick_reg(CONTEXT* c, std::uintptr_t fault)
+		int pick_reg(const shadow::Insn& d, CONTEXT* c, std::uintptr_t fault)
 		{
-			int base, index, scale;
-			if (!operand_regs(reinterpret_cast<const std::uint8_t*>(c->Rip), base, index, scale)) {
+			if (!d.ok) {
 				return -1;
 			}
 			const auto near_fault = [&](int r) {
@@ -240,23 +191,74 @@ namespace bridge
 				const DWORD64 v = *reg_ptr(c, r);
 				return v + 0x100000 >= fault && v <= fault + 0x100000;
 			};
-			const int reg = near_fault(base) ? base : (scale == 1 && near_fault(index) ? index : -1);
+			const int reg = near_fault(d.base) ? d.base : (d.scale == 1 && near_fault(d.index) ? d.index : -1);
 			return reg == 4 ? -1 : reg;
 		}
 
-		bool rebase(CONTEXT* c, std::uintptr_t fault, std::uintptr_t target, int reg = -2)
+		void log_refused(const char* what, const char* cls, CONTEXT* c, const char* why)
 		{
-			if (reg == -2) {
-				reg = pick_reg(c, fault);
+			InterlockedIncrement64(&g_unresolved);
+			const auto* b = reinterpret_cast<const std::uint8_t*>(c->Rip);
+			const auto  n = std::min<std::size_t>(code_avail(c->Rip), 8);
+			std::string bytes;
+			for (std::size_t i = 0; i < n; ++i) {
+				char t[4];
+				std::snprintf(t, sizeof(t), i ? " %02X" : "%02X", b[i]);
+				bytes += t;
 			}
-			if (reg < 0) {
+			logf("[shadow] REFUSED %s on %s at RIP %p (bytes %s): %s. Left to fault: the game stops here instead of touching the "
+				 "wrong memory.",
+				what, cls, reinterpret_cast<void*>(c->Rip), bytes.c_str(), why);
+		}
+
+		// Point `reg` at `target` for this one instruction (it reads/writes `fault` through `reg`).
+		bool redirect(CONTEXT* c, const shadow::Insn& d, int reg, std::uintptr_t fault, std::uintptr_t target)
+		{
+			Pending& p = t_pending;
+			if (p.n > 0 && p.rip != c->Rip) {
+				p.n = 0;  // stale (the previous instruction raised something else before its single step): start over
+			}
+			if (p.n >= 2) {
 				return false;
 			}
+			for (int i = 0; i < p.n; ++i) {
+				if (p.r[i].reg == reg) {
+					return false;  // the same register faulted twice: not something this redirect understands
+				}
+			}
 			DWORD64* rp = reg_ptr(c, reg);
-			t_pending = { true, reg, *rp, *rp + (target - fault) };
-			*rp = t_pending.expect;
+			p.r[p.n] = { reg, *rp, *rp + (target - fault) };
+			*rp = p.r[p.n].expect;
+			++p.n;
+			p.insn = d;
+			p.rip = c->Rip;
 			c->EFlags |= 0x100;  // trap after this one instruction
 			return true;
+		}
+
+		// A redirected read-modify-write landed on the read-only zero page: send the write to the scratch page.
+		bool zero_to_scratch(CONTEXT* c, std::uintptr_t fault)
+		{
+			for (auto& rg : g_regions) {
+				if (!rg.ready) {
+					continue;
+				}
+				const auto z = reinterpret_cast<std::uintptr_t>(rg.zero);
+				if (fault < z || fault >= z + kPage) {
+					continue;
+				}
+				Pending& p = t_pending;
+				for (int i = 0; i < p.n && p.rip == c->Rip; ++i) {
+					DWORD64* rp = reg_ptr(c, p.r[i].reg);
+					if (*rp + 0x1000 >= z && *rp < z + 2 * kPage) {
+						const auto delta = reinterpret_cast<std::uintptr_t>(rg.scratch) - z;
+						*rp += delta;
+						p.r[i].expect += delta;
+						return true;
+					}
+				}
+			}
+			return false;
 		}
 
 		LONG CALLBACK on_exception(EXCEPTION_POINTERS* ep)
@@ -264,24 +266,25 @@ namespace bridge
 			const auto* er = ep->ExceptionRecord;
 			CONTEXT*    c = ep->ContextRecord;
 			if (er->ExceptionCode == EXCEPTION_SINGLE_STEP) {
-				if (!t_pending.active) {
+				Pending& p = t_pending;
+				if (p.n == 0) {
 					return EXCEPTION_CONTINUE_SEARCH;
 				}
-				DWORD64* rp = reg_ptr(c, t_pending.reg);
-				if (*rp == t_pending.expect) {
-					*rp = t_pending.orig;  // the instruction did not overwrite the register: give back its value
+				for (int i = 0; i < p.n; ++i) {
+					DWORD64* rp = reg_ptr(c, p.r[i].reg);
+					*rp = shadow::restore(p.insn, p.r[i].reg, p.r[i].orig, p.r[i].expect, *rp);
 				}
-				t_pending.active = false;
+				p.n = 0;
 				c->EFlags &= ~0x100ull;
 				return EXCEPTION_CONTINUE_EXECUTION;
 			}
-			if (er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || er->NumberParameters < 2) {
+			if (er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || er->NumberParameters < 2 || !g_ready) {
 				return EXCEPTION_CONTINUE_SEARCH;
 			}
 			const auto fault = static_cast<std::uintptr_t>(er->ExceptionInformation[1]);
 			const bool write = er->ExceptionInformation[0] == 1;
-			if (!g_ready) {
-				return EXCEPTION_CONTINUE_SEARCH;
+			if (write && zero_to_scratch(c, fault)) {
+				return EXCEPTION_CONTINUE_EXECUTION;
 			}
 			int cls = -1;
 			for (int i = 0; i < kShadowClassCount; ++i) {
@@ -294,8 +297,14 @@ namespace bridge
 			if (cls < 0) {
 				return EXCEPTION_CONTINUE_SEARCH;
 			}
-			Region&         r = g_regions[cls];
-			const ClassDef& k = kClasses[cls];
+			Region&            r = g_regions[cls];
+			const ClassDef&    k = kClasses[cls];
+			const shadow::Insn d = shadow::decode(reinterpret_cast<const std::uint8_t*>(c->Rip), code_avail(c->Rip));
+			const int          reg = pick_reg(d, c, fault);
+			if (const auto why = shadow::check(d, reg); why != shadow::Refusal::none) {
+				log_refused(write ? "write" : "read", k.name, c, shadow::refusal_name(why));
+				return EXCEPTION_CONTINUE_SEARCH;
+			}
 
 			// G: the global as the plugin sees it.
 			if (fault >= reinterpret_cast<std::uintptr_t>(r.g) && fault < reinterpret_cast<std::uintptr_t>(r.g) + kPage) {
@@ -303,9 +312,12 @@ namespace bridge
 				const bool live = *reinterpret_cast<void* volatile*>(r.realGlobal) != nullptr;
 				const auto target = live ? reinterpret_cast<std::uintptr_t>(r.cell) + (fault - reinterpret_cast<std::uintptr_t>(r.g)) :
 				                           r.realGlobal + (fault - reinterpret_cast<std::uintptr_t>(r.g));
-				if (write || !rebase(c, fault, target)) {
-					InterlockedIncrement64(&g_unresolved);
-					logf("[shadow] unresolved %s of the %s global at RIP %p", write ? "write" : "read", k.name, reinterpret_cast<void*>(c->Rip));
+				if (write) {
+					log_refused("write", (std::string(k.name) + " global").c_str(), c, "a plugin may not replace the game's singleton pointer");
+					return EXCEPTION_CONTINUE_SEARCH;
+				}
+				if (!redirect(c, d, reg, fault, target)) {
+					log_refused("read", (std::string(k.name) + " global").c_str(), c, "more than two shadow operands in one instruction");
 					return EXCEPTION_CONTINUE_SEARCH;
 				}
 				return EXCEPTION_CONTINUE_EXECUTION;
@@ -317,36 +329,51 @@ namespace bridge
 			}
 			InterlockedIncrement64(&g_faults);
 			const std::uint64_t o = fault - sb;
-			const int           reg = pick_reg(c, fault);
 			AcquireSRWLockShared(&g_lock);
 			const ModLayout* m = mod_for(static_cast<std::uintptr_t>(c->Rip));
+			const std::string modName = m ? m->name : std::string();
+			const bool        mod17 = m && m->layout17;
 			ReleaseSRWLockShared(&g_lock);
-			bool plugin17;
-			bool gameWhole = false;
+
+			bool                 plugin17 = false;
+			std::uint64_t        ro = 0;
+			bool                 exists = true;
+			shadow::Rule         rule = shadow::Rule::sameLayout;
 			if (m) {
-				plugin17 = m->layout17;
+				plugin17 = mod17;
 				t_lastLayout = plugin17 ? 1 : 0;
+				t_hint[cls] = -1;  // the plugin is running again: a subobject it passed earlier is no longer in use
+				exists = shadow::map_offset(r.layout, o, plugin17, g_game17, ro);
 			} else {
 				InterlockedIncrement64(&g_gameSide);
-				// Game code on the whole object (this == S): it uses its own layout. On an interior pointer the plugin
-				// computed (an event source, a lock): the plugin's layout.
-				gameWhole = reg >= 0 && *reg_ptr(c, reg) == sb;
-				plugin17 = gameWhole ? g_game17 : (r.pluginLayout >= 0 ? r.pluginLayout == 1 : (t_lastLayout >= 0 ? t_lastLayout == 1 : !g_game17));
+				const int layout = t_lastLayout >= 0 ? t_lastLayout : r.pluginLayout;
+				if (layout < 0) {
+					log_refused(write ? "write" : "read", k.name, c,
+						"game code on a shadow pointer, and the plugins using this shadow have different layouts (D2)");
+					return EXCEPTION_CONTINUE_SEARCH;
+				}
+				plugin17 = layout == 1;
+				const auto regOff = static_cast<std::int64_t>(*reg_ptr(c, reg) - sb);
+				const auto a = shadow::resolve_game(r.layout, plugin17, g_game17, regOff, o, t_hint[cls]);
+				rule = a.rule;
+				exists = a.exists;
+				ro = a.real;
+				if (a.rule == shadow::Rule::pluginBase) {
+					t_hint[cls] = static_cast<std::int64_t>(a.pluginBase);
+				}
 			}
-			const auto    real = *reinterpret_cast<std::uint8_t* volatile*>(r.realGlobal);
-			std::uint64_t ro = 0;
-			const bool    exists = map_offset(k, o, plugin17, ro);
+			const auto real = *reinterpret_cast<std::uint8_t* volatile*>(r.realGlobal);
+			const auto page_off = static_cast<std::uintptr_t>(o & 0x7FF);  // keeps the alignment; leaves room for 64-byte accesses
 			std::uintptr_t target;
-			if (!real) {
-				target = reinterpret_cast<std::uintptr_t>(r.dummy) + (o & (kPage - 1) & ~0xFull);
-			} else if (!exists) {
-				target = reinterpret_cast<std::uintptr_t>(r.dummy) + (o & 0xF);
+			if (!real || !exists) {
+				target = reinterpret_cast<std::uintptr_t>(write ? r.scratch : r.zero) + page_off;
 			} else {
 				target = reinterpret_cast<std::uintptr_t>(real) + ro;
 			}
 
 			{
-				const std::string name = std::string(k.name) + " " + (m ? m->name : (gameWhole ? std::string("<game code, whole object>") : std::string("<game code>")));
+				const char* who = m ? modName.c_str() : "<game code>";
+				const std::string name = std::string(k.name) + " " + who + (m ? "" : std::string(" [") + shadow::rule_name(rule) + "]");
 				AcquireSRWLockExclusive(&g_lock);
 				Stat& st = g_stats[{ name, o }];
 				const bool first = st.count++ == 0;
@@ -359,9 +386,9 @@ namespace bridge
 				if (trace::want_flows()) {
 					if (first) {
 						st.cls = k.name;
-						st.plugin = m ? m->name : std::string();
+						st.plugin = modName;
 						st.layout17 = plugin17;
-						st.whole = gameWhole;
+						st.whole = !m && rule == shadow::Rule::gameLayout;
 					}
 					LARGE_INTEGER q{};
 					QueryPerformanceCounter(&q);
@@ -377,34 +404,20 @@ namespace bridge
 				if (doLog) {
 					char ro_s[32];
 					std::snprintf(ro_s, sizeof(ro_s), "real +0x%llX", static_cast<unsigned long long>(ro));
-					logf("[shadow] %s %s %s+0x%llX (%s layout) -> %s at RIP %p", m ? m->name.c_str() : (gameWhole ? "<game code, whole object>" : "<game code>"),
-						write ? "writes" : "reads", k.name, static_cast<unsigned long long>(o), plugin17 ? "1.7" : "1.6",
-						!real ? "dummy (object not created yet)" : !exists ? "dummy (member does not exist in this runtime)" : ro_s,
+					logf("[shadow] %s %s %s+0x%llX (%s layout%s%s) -> %s at RIP %p", who, write ? "writes" : "reads", k.name, static_cast<unsigned long long>(o),
+						plugin17 ? "1.7" : "1.6", m ? "" : ", ", m ? "" : shadow::rule_name(rule),
+						!real ? (write ? "discarded (object not created yet)" : "zeros (object not created yet)") :
+						!exists ? (write ? "discarded (member does not exist in this runtime)" : "zeros (member does not exist in this runtime)") : ro_s,
 						reinterpret_cast<void*>(c->Rip));
 				}
 			}
-			if (!rebase(c, fault, target, reg)) {
-				InterlockedIncrement64(&g_unresolved);
-				logf("[shadow] UNRESOLVED instruction on %s at RIP %p (bytes %02X %02X %02X %02X %02X %02X): left to fault", k.name, reinterpret_cast<void*>(c->Rip),
-					reinterpret_cast<const std::uint8_t*>(c->Rip)[0], reinterpret_cast<const std::uint8_t*>(c->Rip)[1],
-					reinterpret_cast<const std::uint8_t*>(c->Rip)[2], reinterpret_cast<const std::uint8_t*>(c->Rip)[3],
-					reinterpret_cast<const std::uint8_t*>(c->Rip)[4], reinterpret_cast<const std::uint8_t*>(c->Rip)[5]);
+			if (!redirect(c, d, reg, fault, target)) {
+				log_refused(write ? "write" : "read", k.name, c, "more than two shadow operands in one instruction");
 				return EXCEPTION_CONTINUE_SEARCH;
 			}
 			return EXCEPTION_CONTINUE_EXECUTION;
 		}
 
-		// Reserve near the exe so offsets from the image base fit in 32 bits (format-5 tables store u32 offsets).
-		std::uint8_t* alloc_near_exe(std::size_t bytes)
-		{
-			const std::uintptr_t start = (exe_base() + exe_size() + 0xFFFF) & ~std::uintptr_t{ 0xFFFF };
-			for (std::uintptr_t a = start; a < exe_base() + 0xF0000000ull; a += 0x10000) {
-				if (void* p = VirtualAlloc(reinterpret_cast<void*>(a), bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)) {
-					return static_cast<std::uint8_t*>(p);
-				}
-			}
-			return nullptr;
-		}
 	}
 
 	bool shadow_init(ShadowClass cls, const Version& game, const std::vector<IdEntry>& gameLib)
@@ -423,7 +436,7 @@ namespace bridge
 		g_game17 = game.at_least(1, 7, 99);
 		r.realGlobal = exe_base() + it->offset;
 		r.sBytes = (k.bytes + kPage - 1) & ~(kPage - 1);
-		r.total = kPage * 2 + r.sBytes + kPage;
+		r.total = kPage * 2 + r.sBytes + kPage * 2;
 		r.base = alloc_near_exe(r.total);
 		if (!r.base) {
 			logf("[shadow] %s: could not reserve memory near the game image; shadow unavailable", k.name);
@@ -433,10 +446,24 @@ namespace bridge
 		r.cell = r.base;
 		r.g = r.base + kPage;
 		r.s = r.base + 2 * kPage;
-		r.dummy = r.s + r.sBytes;
+		r.zero = r.s + r.sBytes;
+		r.scratch = r.zero + kPage;
 		*reinterpret_cast<std::uint8_t**>(r.cell) = r.s;
 		DWORD old = 0;
-		VirtualProtect(r.g, kPage + r.sBytes, PAGE_NOACCESS, &old);
+		const bool prot = VirtualProtect(r.g, kPage + r.sBytes, PAGE_NOACCESS, &old) && VirtualProtect(r.zero, kPage, PAGE_READONLY, &old);
+		if (!prot) {
+			logf("[shadow] %s: could not protect the shadow pages (GetLastError=%lu); shadow unavailable", k.name, static_cast<unsigned long>(GetLastError()));
+			return false;
+		}
+		r.layout.insertAt = k.insertAt;
+		r.layout.inserted = k.inserted;
+		r.layout.span = k.bytes;
+		if (!rtti_exe_class_bases(k.exeName, r.layout.gameBases)) {
+			r.layout.gameBases = { 0 };
+			logf("[shadow] %s: RTTI of the class not found in SkyrimSE.exe; game code on interior pointers will be logged as ambiguous", k.name);
+		} else {
+			logf("[shadow] %s: %zu base subobject(s) in the game's layout (for game-code accesses through the shadow)", k.name, r.layout.gameBases.size());
+		}
 		if (!g_veh) {
 			g_veh = AddVectoredExceptionHandler(1, &on_exception);
 		}
@@ -463,12 +490,27 @@ namespace bridge
 		const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(reinterpret_cast<const std::uint8_t*>(mod) + dos->e_lfanew);
 		AcquireSRWLockExclusive(&g_lock);
 		g_mods.push_back({ reinterpret_cast<std::uintptr_t>(mod), reinterpret_cast<std::uintptr_t>(mod) + nt->OptionalHeader.SizeOfImage, name, layout17, classes });
+		bool mixed = false;
 		for (int i = 0; i < kShadowClassCount; ++i) {
 			if (classes & (1u << i)) {
-				g_regions[i].pluginLayout = layout17 ? 1 : 0;
+				const int l = layout17 ? 1 : 0;
+				if (g_regions[i].pluginLayout == -1) {
+					g_regions[i].pluginLayout = l;
+				} else if (g_regions[i].pluginLayout != l) {
+					g_regions[i].pluginLayout = -2;  // D2: no single plugin layout; game-side accesses need the thread's own
+					mixed = true;
+				}
 			}
 		}
 		ReleaseSRWLockExclusive(&g_lock);
+		if (mixed) {
+			logf("[shadow] WARNING: plugins with both the 1.6 and the 1.7 layout now use the same shadow. Game code on a shadow pointer "
+				 "is mapped with the layout of the plugin that last ran on that thread; where none did, the access is refused.");
+		}
+		if (classes & (1u << kShadowPlayer)) {
+			logf("[shadow] NOTE: %s gets a shadow player pointer. Game code comparing it with the real player (actor == player) "
+				 "sees two different actors (D3); features that depend on that comparison can misbehave.", name.c_str());
+		}
 		logf("[shadow] %s uses the shadow(s)%s%s with the %s layout", name.c_str(), (classes & 1) ? " SkyrimVM" : "", (classes & 2) ? " PlayerCharacter" : "",
 			layout17 ? "1.7" : "1.6");
 		SKB_TRACE_DO(trace::emit("shadow_attach", name,
@@ -581,16 +623,30 @@ namespace bridge
 		}
 		out.layout = out.votes17 > out.votes16 ? 17 : (out.votes16 > out.votes17 ? 16 : 0);
 		// PlayerCharacter: singleton ID 403521 in code, and RTTI of sinks for the event sources that moved in 1.7.99.
+		// Code sections only: the 4 bytes occur by chance in data (D4). Also BGSDefaultObjectManager::GetSingleton (13894,
+		// RELOCATION_ID(10878, 13894)): default objects from index 188 moved in 1.7.99 (G1, detection only).
+		const std::uint8_t dob[4] = { 0x46, 0x36, 0x00, 0x00 };  // 13894
 		const std::uint8_t pid[4] = { 0x41, 0x28, 0x06, 0x00 };  // 403521
-		for (std::size_t p = 0; p + 4 <= d.size(); ++p) {
-			if (std::memcmp(&d[p], pid, 4) == 0) {
-				out.playerRefs++;
+		for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
+			if (!(sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE)) {
+				continue;
+			}
+			const std::size_t lo = sec[i].PointerToRawData, hi = std::min<std::size_t>(d.size(), lo + sec[i].SizeOfRawData);
+			for (std::size_t p = lo; p + 4 <= hi; ++p) {
+				if (std::memcmp(&d[p], pid, 4) == 0) {
+					out.playerRefs++;
+				}
+				if (p > lo && d[p - 1] >= 0xB8 && d[p - 1] <= 0xBF && std::memcmp(&d[p], dob, 4) == 0) {  // mov r32, imm32 (small value: avoid chance matches)
+					out.defaultObjectRefs++;
+				}
 			}
 		}
+		// As the complete RTTI type name of a sink class (D4: a bare substring also matched unrelated names).
 		const std::string text(d.begin(), d.end());
-		for (const char* ev : { "BSTEventSink@UBGSActorCellEvent@RE@@", "BSTEventSink@UBGSActorDeathEvent@RE@@", "BSTEventSink@UPositionPlayerEvent@RE@@" }) {
-			if (text.find(ev) != std::string::npos) {
-				out.playerSinks.push_back(std::string(ev).substr(16, std::strlen(ev) - 16 - 5));
+		for (const char* ev : { "BGSActorCellEvent", "BGSActorDeathEvent", "PositionPlayerEvent" }) {
+			const std::string td = std::string(".?AV?$BSTEventSink@U") + ev + "@RE@@@RE@@";
+			if (text.find(td + '\0') != std::string::npos) {
+				out.playerSinks.push_back(ev);
 			}
 		}
 		return out;

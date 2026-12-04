@@ -1,16 +1,20 @@
 # Tests
 
-`tests/run.sh` builds and runs the patch guard and vtable-change regression tests natively (g++ or clang++,
-any OS). They exercise the real decision code, `src/patchsite.cpp`, `src/insnlen.cpp` and `src/vtchange.cpp`,
-which include no Windows header. `src/patchaudit.cpp` (the part that reads the running game and calls them) is not covered here: it
-needs the game process.
+`tests/run.sh` builds and runs the patch guard, vtable-change and shadow-object regression tests natively (g++ or
+clang++, any OS). They exercise the real decision code (`src/patchsite.cpp`, `src/insnlen.cpp`, `src/vtchange.cpp`,
+`src/shadowlogic.cpp`), which includes no Windows header. The parts that act on the running game (`patchaudit.cpp`,
+`vtadapt.cpp`, `vmshadow.cpp`) are not covered here: they need the game process.
 
 - `patchguard_test.cpp`: instruction lengths, the ID 40445 case (byte windows of that one call site from
   SkyrimSE.exe 1.6.1170 and 1.7.104), and one case per write shape and verdict.
 - `vtchange_test.cpp`: the per-subobject vtable rule (defect V1) and the four interfaces added for V2, with base
   lists copied from SkyrimSE.exe 1.7.104 (`ThirdPersonState`, `JournalMenu`, `LookHandler`, ...).
 - `real_vtables.py`: the same rule on every vtable of the real 1.6.1170 and 1.7.104 executables. A vtable must be
-  flagged exactly when its slot count grew. Skipped when the executables are absent.
+  flagged exactly when its slot count grew. With the Address Library files present it also checks the slot mapping
+  used by `vtable_adapt`: 1.6.1170 slot s and 1.7.104 slot map(s) must be the same function. Skipped when absent.
+- `shadow_test.cpp`: shadow-object decisions (D1, D2): instruction decoding (which register, what the instruction
+  does with it), refusals, register restore after the single step, offset mapping, and game-code resolution through
+  base subobjects (PlayerCharacter base offsets from both executables).
 - `real_40445.py`: the same ID 40445 checks on the real executables and Address Library files, read in place
   from `example-sources/` and `Address Library/`. Skipped when they are absent (they are not in the repository).
 

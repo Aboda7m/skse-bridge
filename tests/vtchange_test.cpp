@@ -86,6 +86,32 @@ int main(int argc, char** argv)
 	check("unrelated class", { { "TESObjectREFR@@", 0, -1 }, { "TESForm@@", 0, -1 } }, 0, "-");
 	check("name that only contains a key", { { "XMenuEventHandler@@", 0, -1 } }, 0, "-");
 
+	// Slot mapping for adapted vtable copies (vtadapt.cpp).
+	{
+		const VtableChange* pih = vt_change_for_subobject(third, 0x20);
+		unsigned            g = 0;
+		const auto map = [&](int dir, unsigned s, bool ok, unsigned want, const char* what) {
+			unsigned  out = 0;
+			const bool r = vt_map_slot(*pih, dir, s, out);
+			const bool pass = r == ok && (!ok || out == want);
+			failures += !pass;
+			std::printf("%s  map %s\n", pass ? "ok  " : "FAIL", what);
+		};
+		map(+1, 0, true, 0, "1.6 slot 0 (dtor) -> 1.7 slot 0");
+		map(+1, 1, true, 1, "1.6 slot 1 (CanProcess) -> 1.7 slot 1");
+		map(+1, 4, true, 6, "1.6 slot 4 (ProcessButton) -> 1.7 slot 6");
+		map(-1, 2, false, 0, "1.7 slot 2 (MotionGesture) does not exist on 1.6");
+		map(-1, 3, false, 0, "1.7 slot 3 (Sixaxis) does not exist on 1.6");
+		map(-1, 6, true, 4, "1.7 slot 6 (ProcessButton) -> 1.6 slot 4");
+		const bool cnt = vt_plugin_slot_count(*pih, +1, 7) == 5 && vt_plugin_slot_count(*pih, -1, 5) == 7;
+		failures += !cnt;
+		std::printf("%s  slot counts: 1.7 vtable of 7 = 5 in the 1.6 layout, and back\n", cnt ? "ok  " : "FAIL");
+		const VtableChange* gp = vt_change_for_subobject({ { "BSGamerProfile@@", 0, -1 } }, 0);
+		const bool unk = gp && !vt_map_slot(*gp, +1, 3, g);
+		failures += !unk;
+		std::printf("%s  unknown insertion point: no slot mapping (never adapted)\n", unk ? "ok  " : "FAIL");
+	}
+
 	const VtableChange* c = vt_change_for_class(third);
 	failures += !c;
 	std::printf("%s  class-level report for ThirdPersonState still finds PlayerInputHandler\n", c ? "ok  " : "FAIL");

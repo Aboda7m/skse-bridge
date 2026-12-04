@@ -61,6 +61,8 @@ Tested on Skyrim 1.7.104 with SKSE 2.3.1.
 | PickPocketRedone-NG | Loads and works |
 | CompassNavigationOverhaul + InfinityUI | Compatibility work added in 0.3.0; in-game testing still in progress |
 | Improved Camera SE 1.1.2 | Loads and runs since 0.4.0; a few features are disabled by the patch guard (see log) |
+| MaxsuDetectionMeter 1.0.8 (Detection Meter NG) | Loads and works (0.7.3); its 3 hooks checked against both executables: same functions |
+| BookNavigation | Loads and works (0.7.3) |
 
 Other plugins have not been tested. Results vary with each plugin's implementation.
 
@@ -75,8 +77,9 @@ own code.
   ID, add `legacyID = newID` to `Legacy\compat\<plugin>.ids`.
 - **Changed structures and virtual tables.** Some game structures changed in 1.7.99 (for example
   `SkyrimVM`, `PlayerCharacter` runtime data, and the `MenuEventHandler` / `PlayerInputHandler`
-  interfaces). Plugins whose code depends on them need to be rebuilt. The bridge can detect some of these
-  cases and logs them, but cannot fix them.
+  interfaces). Since 0.8.2 hooks on the changed vtables are adapted, and `SkyrimVM` / `PlayerCharacter` have
+  experimental shadows (opt-in per plugin). Other member-layout changes (menus, `AttackBlockHandler`, default
+  objects) are not translated: plugins that read those members directly need a rebuild.
 - **Changed functions.** An ID that still exists may point at a function whose signature or behaviour
   changed. Hooks placed at `ID + offset` (an offset inside the function, read off 1.6.1170 machine code)
   land on other code when 1.7.x compiled that function differently. Since 0.4.0 the bridge checks every
@@ -94,6 +97,28 @@ own code.
   their own library for the running game, and their compiled-in structure layouts must match it.
 - **Newer plugins on an older game.** A plugin built for 1.7 on a 1.6 game, or for 1.6.1170 on 1.6.640, has the
   newer structure layouts compiled in. ID translation and the log help; the layouts still need a rebuild.
+
+## What's new in 0.8.2 (experimental)
+
+- **Vtable checks per base class (V1).** The patch guard judged a vtable as changed when *any* base of the class
+  gained slots in 1.7.99. Camera states and menus (`ThirdPersonState`, `JournalMenu`, `CursorMenu`, `MistMenu`, ...)
+  had hooks on their unchanged main vtable refused. Field log, RTL-SUPPORT-NG 1.3.5 on 0.7.3: `MistMenu`, `CursorMenu`
+  and `JournalMenu` slots 4/5 were BLOCKED although both executables have the same functions there. Fixed; checked
+  on all 7,879 vtables of both executables.
+- **Hooks on changed vtables now work (`vtable_adapt=1`).** For input handlers and menu input interfaces, the plugin's
+  VTABLE IDs are answered with a copy in the plugin's own slot layout; its hooks are moved to the game's matching
+  slots (`ADAPTED` lines) instead of being refused. Slot mapping checked on 329 slots of both executables.
+- **Four more changed interfaces guarded (V2).** Gamer profile, content searcher, marketplace content, BNET download.
+- **Shadow objects, safer (D1, D2, D4).** Game code reached through a shadow pointer is mapped by which base
+  subobject the pointer is (from the game's RTTI), not always with the plugin's layout. Instructions the shadow
+  cannot redirect safely (storing or exchanging the pointer register itself, implicit RAX/RDX writes) are refused
+  and logged instead of guessed. Registers are restored by what the instruction did; up to two shadow operands per
+  instruction; `rep` string copies are mapped element by element. Missing members read as zeros, writes to them are
+  discarded. Plugins with both layouts on one shadow are detected. Player-shadow detection only counts code.
+- **Default objects (G1)**: plugins on the other side of 1.7.99 that use `BGSDefaultObjectManager` are named in the log
+  (not translated). **Engine Fixes' renumbered function (R1)** added to the known remaps.
+- The log shows the real build version and date (`SKSE-Bridge 0.8.2 ..., built ...`), taken from `xmake.lua`.
+- Shadowed IDs no longer cause a false "IDs resolve outside SkyrimSE.exe" warning.
 
 ## What's new in 0.7.3 (experimental)
 
@@ -174,6 +199,7 @@ own code.
 | `[Diagnostics] verify_ids`, `rtti_scan`, `fault_log` | Extra checks written to the log |
 | `[Diagnostics] patch_audit` | Log every write hosted plugins make into the game exe (`[patch]` lines) |
 | `[Compatibility] patch_guard` | `1` = refuse writes that would land on the wrong game code (default); `0` = log only |
+| `[Compatibility] vtable_adapt` | `1` = hooks on vtables that gained slots in 1.7.99 are moved to the right slot (default); `0` = refuse them |
 | `[Compatibility] present_plugin_path` | `1` = hosted DLLs see themselves in `Data\SKSE\Plugins\` (default) |
 | `[Compatibility] cosave_multiplex` | `1` = one co-save sub-space per hosted plugin (default) |
 | `[Translate] legacy_runtime` | runtime assumed for legacy CommonLibSSE-NG plugins with no declared version (default 1.6.1170) |
