@@ -28,3 +28,6 @@ example-sources/
 SKSE-Bridge-trace*.jsonl
 SKSE-Bridge-trace-table-*.csv
 trace-out/
+
+# local game logs (testers, crash logs)
+logs/
