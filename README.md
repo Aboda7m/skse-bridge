@@ -98,6 +98,12 @@ own code.
 - **Newer plugins on an older game.** A plugin built for 1.7 on a 1.6 game, or for 1.6.1170 on 1.6.640, has the
   newer structure layouts compiled in. ID translation and the log help; the layouts still need a rebuild.
 
+## What's new in 0.8.4 (experimental)
+
+- Missing-ID matches are sorted by what the ID named in the game: functions and globals (what plugins use) are
+  listed as possibly used; read-only data (constant tables) is listed separately as most likely chance matches.
+  On the test setup this moved all hits of RTL-SUPPORT-NG (4) and dMenu (1) to the second group; both plugins work.
+
 ## What's new in 0.8.3 (experimental)
 
 - **Missing IDs per plugin.** Besides the library-wide list, the log now says how many missing IDs each plugin

@@ -241,8 +241,35 @@ namespace bridge
 
 		// Library-wide list (IDs of the plugin's runtime that stay missing after the remaps applied), and the plugin's own
 		// share of it: the missing IDs its code appears to load, and the remaps it appears to use (static scan).
-		void write_missing_report(const Version& target, const Preflight& pf, const std::vector<IdEntry>& table, const RemapRules& rules,
-			const std::wstring& pluginPath, const std::wstring& file)
+		// Kind of game memory a missing ID of the plugin's runtime most likely named: its offset there, moved by the nearest
+		// lower ID present in both libraries, falls into which section of the running exe. 'c' code, 'd' writable data,
+		// 'r' read-only data, '?' unknown. An estimate (functions can have moved), good enough to sort chance matches out.
+		char missing_kind(const std::vector<IdEntry>& legacy, const std::vector<std::pair<std::uint64_t, std::uint64_t>>& anchors, std::uint64_t id)
+		{
+			const auto it = std::lower_bound(legacy.begin(), legacy.end(), id, [](const IdEntry& e, std::uint64_t v) { return e.id < v; });
+			if (it == legacy.end() || it->id != id) {
+				return '?';
+			}
+			auto a = std::upper_bound(anchors.begin(), anchors.end(), std::make_pair(it->offset, ~0ull));
+			if (a == anchors.begin()) {
+				return '?';
+			}
+			--a;
+			const std::uint64_t rva = a->second + (it->offset - a->first);
+			const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(exe_base());
+			const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(exe_base() + dos->e_lfanew);
+			const auto* sec = IMAGE_FIRST_SECTION(nt);
+			for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
+				if (rva >= sec[i].VirtualAddress && rva < sec[i].VirtualAddress + std::max(sec[i].Misc.VirtualSize, sec[i].SizeOfRawData)) {
+					const auto ch = sec[i].Characteristics;
+					return (ch & IMAGE_SCN_MEM_EXECUTE) ? 'c' : ((ch & IMAGE_SCN_MEM_WRITE) ? 'd' : 'r');
+				}
+			}
+			return '?';
+		}
+
+		void write_missing_report(const Version& target, const Preflight& pf, const std::vector<IdEntry>& legacy, const std::vector<IdEntry>& table,
+			const RemapRules& rules, const std::wstring& pluginPath, const std::wstring& file)
 		{
 			std::vector<std::uint64_t> missing;
 			for (const auto& e : table) {
@@ -260,7 +287,23 @@ namespace bridge
 			}
 			write_text(path, out);
 
-			const auto used = code_id_immediates(pluginPath, missing);
+			const auto found = code_id_immediates(pluginPath, missing);
+			// Split by what the ID named: code and writable data (functions, globals) are what plugins use; read-only
+			// data (constant tables) is where a constant that happens to equal an ID usually lands.
+			std::vector<std::pair<std::uint64_t, std::uint64_t>> anchors;
+			if (!found.empty()) {
+				for (const auto& e : legacy) {
+					const auto g = std::lower_bound(pf.entries.begin(), pf.entries.end(), e.id, [](const IdEntry& x, std::uint64_t v) { return x.id < v; });
+					if (g != pf.entries.end() && g->id == e.id) {
+						anchors.emplace_back(e.offset, g->offset);
+					}
+				}
+				std::sort(anchors.begin(), anchors.end());
+			}
+			std::vector<std::uint64_t> used, unlikely;
+			for (const auto id : found) {
+				(missing_kind(legacy, anchors, id) == 'r' ? unlikely : used).push_back(id);
+			}
 			std::vector<std::uint64_t> remapFrom;
 			for (const auto& r : rules) {
 				remapFrom.push_back(r.first);
@@ -273,8 +316,17 @@ namespace bridge
 			if (used.size() > 30) {
 				list += " ...";
 			}
-			logf("  missing IDs: %zu of %zu possibly used by this plugin (code scan, may include chance matches)%s%s", used.size(), missing.size(),
+			std::string ulist;
+			for (std::size_t i = 0; i < unlikely.size() && i < 12; ++i) {
+				ulist += " " + std::to_string(unlikely[i]);
+			}
+			logf("  missing IDs: %zu of %zu possibly used by this plugin (code scan; functions and globals)%s%s", used.size(), missing.size(),
 				used.empty() ? "" : ":", list.c_str());
+			if (!unlikely.empty()) {
+				logf("  missing IDs: %zu more match constants in the plugin's code but name read-only data in the game, most likely chance "
+					 "matches:%s",
+					unlikely.size(), ulist.c_str());
+			}
 			if (!remapUsed.empty()) {
 				std::string rl;
 				for (const auto id : remapUsed) {
@@ -287,7 +339,7 @@ namespace bridge
 				logf("  remapped IDs this plugin appears to use:%s", rl.c_str());
 			}
 			const std::wstring own = log_dir() + L"SKSE-Bridge-missing-ids-" + file.substr(0, file.rfind(L'.')) + L".txt";
-			if (used.empty()) {
+			if (used.empty() && unlikely.empty()) {
 				DeleteFileW(own.c_str());  // no stale list from an earlier version of the plugin
 				return;
 			}
@@ -298,6 +350,12 @@ namespace bridge
 			                 "# Known replacement? Add \"<id> = <new id>\" to Legacy\\compat\\" + narrow(file.substr(0, file.rfind(L'.'))) + ".ids\r\n";
 			for (const auto id : used) {
 				po += std::to_string(id) + "\r\n";
+			}
+			if (!unlikely.empty()) {
+				po += "# Also matched, but these name read-only data (constant tables) in the game: most likely constants that equal an ID.\r\n";
+				for (const auto id : unlikely) {
+					po += "# " + std::to_string(id) + "\r\n";
+				}
 			}
 			write_text(own, po);
 			logf("  missing IDs of this plugin: %s", narrow(own).c_str());
@@ -865,7 +923,7 @@ namespace bridge
 					SKB_TRACE_DO(trace::table_dump(narrow(file), targetLib->entries, pf.entries, table));
 					logf("  table: %zu rows, %zu translated, %zu missing (poisoned), %zu remap rule(s) applied", st.rows, st.translated,
 						st.missing, st.overlaid);
-					write_missing_report(plan.target, pf, table, rules, path, file);
+					write_missing_report(plan.target, pf, targetLib->entries, table, rules, path, file);
 					check_ids(c.legacyDir + L"compat\\" + stem + L".check", targetLib->entries, table);
 					if (c.verifyIds) {
 						verify_table(table);  // before the bridge's own redirections below, which point outside the exe on purpose
