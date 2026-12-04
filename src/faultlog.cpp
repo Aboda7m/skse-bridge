@@ -245,7 +245,10 @@ namespace bridge
 						logf("[fault]   C++ exception %s", cxx_info(er).c_str());
 					}
 					if (isPoison) {
-						logf("[fault]   %s", poison.c_str());
+						const Hosted* who = culprit ? culprit : onStack;
+						logf("[fault]   %s%s%s. That ID is not in this game's Address Library: the plugin feature that uses it cannot work "
+							 "here (a replacement ID goes into Legacy\\compat\\<plugin>.ids).",
+							poison.c_str(), who ? ", used by " : "", who ? who->name : "");
 					}
 					SKB_TRACE_DO(trace::emit("fault", culprit ? culprit->name : (onStack ? onStack->name : ""),
 						trace::Fields().x("code", code).x("ip", ip).b("inside_plugin", culprit != nullptr).b("from_plugin", onStack != nullptr)

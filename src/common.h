@@ -152,6 +152,10 @@ namespace bridge
 	};
 
 	PeReport inspect_pe(const std::wstring& path);
+	// IDs from `candidates` that the DLL file's code loads as a 32-bit immediate in the shapes CommonLib emits for an
+	// Address Library ID (mov r32, imm32 / mov dword [rsp+x], imm32). Static and approximate: an unrelated constant
+	// with the same value also matches (measured on a non-Skyrim DLL: about one chance match per MB of code).
+	std::vector<std::uint64_t> code_id_immediates(const std::wstring& path, const std::vector<std::uint64_t>& candidates);
 	void     log_report(const PeReport& r);
 
 	// ---- idtable.cpp : Address Library readers and the private table ----

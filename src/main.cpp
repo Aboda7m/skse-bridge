@@ -237,24 +237,70 @@ namespace bridge
 		}
 
 		// Plain list of the target's IDs absent from the game's library, for grepping against plugin source.
-		void write_missing_report(const Version& target, const Lib& lib, const Preflight& pf)
+		bool write_text(const std::wstring& path, const std::string& text);
+
+		// Library-wide list (IDs of the plugin's runtime that stay missing after the remaps applied), and the plugin's own
+		// share of it: the missing IDs its code appears to load, and the remaps it appears to use (static scan).
+		void write_missing_report(const Version& target, const Preflight& pf, const std::vector<IdEntry>& table, const RemapRules& rules,
+			const std::wstring& pluginPath, const std::wstring& file)
 		{
-			const std::wstring path = log_dir() + L"SKSE-Bridge-missing-ids-" + target.wstr(L'-') + L".txt";
-			const HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-			if (h == INVALID_HANDLE_VALUE) {
-				return;
-			}
-			std::string out = "# Address Library IDs of " + target.str('.') + " not present in the library of the running game (" + pf.real.str('.') +
-			                  ").\r\n# A hosted plugin that uses one faults at (image base + 0x0BAD000000000000 + id) unless a rule remaps it.\r\n";
-			for (const auto& e : lib.entries) {
-				if (!has_id(pf.entries, e.id)) {
-					out += std::to_string(e.id) + "\r\n";
+			std::vector<std::uint64_t> missing;
+			for (const auto& e : table) {
+				if ((e.offset & kMissingOffset) == kMissingOffset) {
+					missing.push_back(e.id);
 				}
 			}
-			DWORD written = 0;
-			WriteFile(h, out.data(), static_cast<DWORD>(out.size()), &written, nullptr);
-			CloseHandle(h);
-			logf("  missing-ID list: %s", narrow(path).c_str());
+			const std::wstring path = log_dir() + L"SKSE-Bridge-missing-ids-" + target.wstr(L'-') + L".txt";
+			std::string out = "# Address Library IDs of " + target.str('.') + " not present in the library of the running game (" + pf.real.str('.') +
+			                  ").\r\n# IDs the bridge remaps (known renumbered functions, compat\\<plugin>.ids) are not listed.\r\n"
+			                  "# A hosted plugin that uses one faults at (image base + 0x0BAD000000000000 + id); the [fault] log names the ID.\r\n"
+			                  "# Which of them each plugin seems to use: SKSE-Bridge-missing-ids-<plugin>.txt\r\n";
+			for (const auto id : missing) {
+				out += std::to_string(id) + "\r\n";
+			}
+			write_text(path, out);
+
+			const auto used = code_id_immediates(pluginPath, missing);
+			std::vector<std::uint64_t> remapFrom;
+			for (const auto& r : rules) {
+				remapFrom.push_back(r.first);
+			}
+			const auto remapUsed = code_id_immediates(pluginPath, remapFrom);
+			std::string list;
+			for (std::size_t i = 0; i < used.size() && i < 30; ++i) {
+				list += " " + std::to_string(used[i]);
+			}
+			if (used.size() > 30) {
+				list += " ...";
+			}
+			logf("  missing IDs: %zu of %zu possibly used by this plugin (code scan, may include chance matches)%s%s", used.size(), missing.size(),
+				used.empty() ? "" : ":", list.c_str());
+			if (!remapUsed.empty()) {
+				std::string rl;
+				for (const auto id : remapUsed) {
+					for (const auto& r : rules) {
+						if (r.first == id) {
+							rl += " " + std::to_string(r.first) + "->" + std::to_string(r.second);
+						}
+					}
+				}
+				logf("  remapped IDs this plugin appears to use:%s", rl.c_str());
+			}
+			const std::wstring own = log_dir() + L"SKSE-Bridge-missing-ids-" + file.substr(0, file.rfind(L'.')) + L".txt";
+			if (used.empty()) {
+				DeleteFileW(own.c_str());  // no stale list from an earlier version of the plugin
+				return;
+			}
+			std::string po = "# " + narrow(file) + ": Address Library IDs of " + target.str('.') + " that are missing in " + pf.real.str('.') +
+			                 " and appear as constants in the plugin's code.\r\n"
+			                 "# Static scan: an unrelated constant with the same value also matches. A listed ID the plugin really uses makes\r\n"
+			                 "# that feature fault when it runs; the [fault] lines in SKSE-Bridge.log then name the ID.\r\n"
+			                 "# Known replacement? Add \"<id> = <new id>\" to Legacy\\compat\\" + narrow(file.substr(0, file.rfind(L'.'))) + ".ids\r\n";
+			for (const auto id : used) {
+				po += std::to_string(id) + "\r\n";
+			}
+			write_text(own, po);
+			logf("  missing IDs of this plugin: %s", narrow(own).c_str());
 		}
 
 		// ---- shadow VM decisions: Data\SKSE\Plugins\SKSE-Bridge\ShadowVM\<dll>.json, one file per plugin ----
@@ -819,7 +865,7 @@ namespace bridge
 					SKB_TRACE_DO(trace::table_dump(narrow(file), targetLib->entries, pf.entries, table));
 					logf("  table: %zu rows, %zu translated, %zu missing (poisoned), %zu remap rule(s) applied", st.rows, st.translated,
 						st.missing, st.overlaid);
-					write_missing_report(plan.target, *targetLib, pf);
+					write_missing_report(plan.target, pf, table, rules, path, file);
 					check_ids(c.legacyDir + L"compat\\" + stem + L".check", targetLib->entries, table);
 					if (c.verifyIds) {
 						verify_table(table);  // before the bridge's own redirections below, which point outside the exe on purpose

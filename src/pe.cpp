@@ -321,4 +321,47 @@ namespace bridge
 			r.strOffsetsMap ? 1 : 0, r.strVersionlib ? 1 : 0, r.strVersionSE ? 1 : 0, r.strSkseRuntime ? 1 : 0, r.strIddbShared ? 1 : 0);
 		logf("  lineage: Case %s (string heuristic)", r.lineage());
 	}
+
+	std::vector<std::uint64_t> code_id_immediates(const std::wstring& path, const std::vector<std::uint64_t>& candidates)
+	{
+		std::vector<std::uint64_t> out;
+		std::vector<std::uint8_t>  d;
+		std::string                err;
+		if (candidates.empty() || !read_file(path, d, err) || d.size() < 0x400) {
+			return out;
+		}
+		std::vector<std::uint64_t> ids(candidates);
+		std::sort(ids.begin(), ids.end());
+		const auto pe = *reinterpret_cast<const std::uint32_t*>(&d[0x3C]);
+		if (pe + sizeof(IMAGE_NT_HEADERS64) > d.size()) {
+			return out;
+		}
+		const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(&d[pe]);
+		const auto* sec = IMAGE_FIRST_SECTION(nt);
+		if (reinterpret_cast<const std::uint8_t*>(sec + nt->FileHeader.NumberOfSections) > d.data() + d.size()) {
+			return out;
+		}
+		std::vector<std::uint64_t> hit;
+		for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
+			if (!(sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE)) {
+				continue;
+			}
+			const std::size_t lo = sec[i].PointerToRawData, hi = std::min<std::size_t>(d.size(), lo + sec[i].SizeOfRawData);
+			for (std::size_t p = lo + 4; p + 4 <= hi; ++p) {
+				const std::uint8_t b = d[p - 1];
+				const bool movImm = b >= 0xB8 && b <= 0xBF;                                       // mov r32, imm32
+				const bool stackImm = d[p - 4] == 0xC7 && d[p - 3] == 0x44 && d[p - 2] == 0x24;  // mov dword [rsp+x], imm32
+				if (!movImm && !stackImm) {
+					continue;
+				}
+				const std::uint32_t v = *reinterpret_cast<const std::uint32_t*>(&d[p]);
+				if (std::binary_search(ids.begin(), ids.end(), static_cast<std::uint64_t>(v))) {
+					hit.push_back(v);
+				}
+			}
+		}
+		std::sort(hit.begin(), hit.end());
+		hit.erase(std::unique(hit.begin(), hit.end()), hit.end());
+		return hit;
+	}
 }

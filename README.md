@@ -98,6 +98,16 @@ own code.
 - **Newer plugins on an older game.** A plugin built for 1.7 on a 1.6 game, or for 1.6.1170 on 1.6.640, has the
   newer structure layouts compiled in. ID translation and the log help; the layouts still need a rebuild.
 
+## What's new in 0.8.3 (experimental)
+
+- **Missing IDs per plugin.** Besides the library-wide list, the log now says how many missing IDs each plugin
+  appears to use (`missing IDs: N of 35918 possibly used by this plugin`), and writes them to
+  `SKSE-Bridge-missing-ids-<plugin>.txt`. Found by a code scan, so an unrelated constant can match; a listed ID is a
+  lead, not proof.
+- The library-wide list no longer contains IDs the bridge remaps (e.g. 13358, 47286, 82331, 77235, 107551); the log
+  names the remaps a plugin appears to use.
+- A fault on a missing ID names the plugin that used it.
+
 ## What's new in 0.8.2 (experimental)
 
 - **Vtable checks per base class (V1).** The patch guard judged a vtable as changed when *any* base of the class

@@ -2,7 +2,7 @@
 set_xmakever('2.8.2')
 
 set_project('SKSE-Bridge')
-set_version('0.8.2')  -- the only place the version is set: passed to the code as SKB_VERSION_* (main.cpp)
+set_version('0.8.3')  -- the only place the version is set: passed to the code as SKB_VERSION_* (main.cpp)
 set_languages('c++20')
 set_warnings('allextra')
 set_encodings('utf-8')
