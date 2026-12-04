@@ -5,13 +5,9 @@
 // plugin's vtable. This cannot be fixed by ID translation. The scan finds such classes from the plugin's
 // own RTTI, so the report names the class instead of guessing.
 //
-// Interfaces with inserted slots: CommonLibSSE-NG 9955ae3 (kAE1799AddedVFuncCount + VersionShift). [Verified]
-//   include/RE/M/MenuEventHandler.h:42-59      2 slots inserted at index 2
-//   include/RE/P/PlayerInputHandler.h:39-52    2 slots inserted at index 2 (HeldStateHandler, LookHandler, ... derive)
-//   include/RE/B/BSSystemUtility.h:53-56       1 slot  inserted at index 2
-//   include/RE/B/BSSaveDataSystemUtility.h:137 6 slots inserted at index 5
-// Legacy slot counts: CommonLibSSE-NG 539d4ce include/RE/M/MenuEventHandler.h:20-26 (6 slots). [Verified]
+// Which interfaces changed, and the per-subobject rule: vtchange.h / vtchange.cpp.
 #include "common.h"
+#include "vtchange.h"
 
 #include <algorithm>
 
@@ -19,24 +15,6 @@ namespace bridge
 {
 	namespace
 	{
-		struct VtableChange
-		{
-			const char* key;  // RTTI name without the ".?AV"/".?AU" prefix
-			const char* cls;
-			unsigned    insertAt;
-			unsigned    added;
-			const char* effect;
-		};
-
-		constexpr VtableChange kChanges[] = {
-			{ "MenuEventHandler@RE@@", "RE::MenuEventHandler", 2, 2,
-				"1.7.99 calls ProcessKinect/Thumbstick/MouseMove/Button at slots 4-7 (were 2-5); slots 2-3 are new (MotionGesture, Sixaxis)" },
-			{ "PlayerInputHandler@RE@@", "RE::PlayerInputHandler", 2, 2,
-				"1.7.99 calls ProcessThumbstick/MouseMove/Button at slots 4-6 (were 2-4); slots 2-3 are new (MotionGesture, Sixaxis)" },
-			{ "BSSystemUtility@RE@@", "RE::BSSystemUtility", 2, 1, "every slot from 2 moved up by 1" },
-			{ "BSSaveDataSystemUtility@RE@@", "RE::BSSaveDataSystemUtility", 5, 6, "every slot from 5 moved up by 6" },
-		};
-
 		struct Image
 		{
 			std::uintptr_t base{ 0 };
@@ -138,7 +116,7 @@ namespace bridge
 		}
 	}
 
-	// RTTI of a vtable inside SkyrimSE.exe: class name, and whether that class (or a base) gained slots in 1.7.99.
+	// RTTI of a vtable inside SkyrimSE.exe: class name, and whether this vtable's subobject gained slots in 1.7.99.
 	bool rtti_exe_vtable(std::uintptr_t vtable, GameVtableInfo& out)
 	{
 		Image img;
@@ -158,28 +136,26 @@ namespace bridge
 		}
 		const std::string cls = strip(img.name_at(static_cast<std::uint32_t>(col->typeDescriptor) + 16));
 		out.cls = pretty(cls);
-		std::vector<std::string> names{ cls };
+		// Bases with their displacement, so only the bases inside this vtable's subobject count (V1).
+		std::vector<VtBase> bases{ { cls, 0, -1 } };
 		if (const CHD* chd = img.at<CHD>(static_cast<std::uint32_t>(col->classDescriptor)); chd && chd->numBaseClasses <= 256) {
 			for (std::uint32_t b = 1; b < chd->numBaseClasses; ++b) {
 				const auto* entry = img.at<std::int32_t>(static_cast<std::uint32_t>(chd->baseClassArray) + 4ull * b);
 				const BCD*  bcd = entry ? img.at<BCD>(static_cast<std::uint32_t>(*entry)) : nullptr;
 				if (bcd) {
-					names.push_back(strip(img.name_at(static_cast<std::uint32_t>(bcd->typeDescriptor) + 16)));
+					bases.push_back({ strip(img.name_at(static_cast<std::uint32_t>(bcd->typeDescriptor) + 16)), bcd->mdisp, bcd->pdisp });
 				}
 			}
 		}
-		// The exe's RTTI names are the game's own (no RE:: namespace): match on the class name part.
-		for (const auto& ch : kChanges) {
-			const std::string key(ch.key, std::strlen(ch.key) - std::strlen("@RE@@"));
-			for (const auto& n : names) {
-				if (n == key + "@@" || n == ch.key) {
-					out.changed = true;
-					out.base = ch.cls;
-					out.insertAt = ch.insertAt;
-					out.added = ch.added;
-					return true;
-				}
-			}
+		out.subobject = col->offset;
+		if (const VtableChange* ch = vt_change_for_subobject(bases, col->offset)) {
+			out.changed = true;
+			out.base = ch->cls;
+			out.insertAt = ch->insertAt;
+			out.added = ch->added;
+			out.exactInsert = ch->exactInsert;
+		} else if (vt_change_for_class(bases)) {
+			out.otherSubobjectChanged = true;
 		}
 		return true;
 	}
@@ -245,8 +221,8 @@ namespace bridge
 				if (derivedNames.size() < 1200) {
 					derivedNames += pretty(cls) + " ";
 				}
-				for (const auto& ch : kChanges) {
-					if (std::find(bases.begin(), bases.end(), ch.key) == bases.end()) {
+				for (const auto& ch : vtable_changes()) {
+					if (std::none_of(bases.begin(), bases.end(), [&](const std::string& b) { return vt_name_matches(b, ch); })) {
 						continue;
 					}
 					unsigned slots = 0;
@@ -260,15 +236,16 @@ namespace bridge
 						continue;  // plugin and game on the same side of 1.7.99
 					}
 					++affected;
+					const std::string where = ch.exactInsert ? "at index " + std::to_string(ch.insertAt) : std::string("at an unknown index");
 					if (direction > 0) {
-						logf("  RTTI: INCOMPATIBLE VTABLE: plugin class %s derives from %s, whose vtable gained %u slot(s) at index %u in 1.7.99. "
+						logf("  RTTI: INCOMPATIBLE VTABLE: plugin class %s derives from %s, whose vtable gained %u slot(s) %s in 1.7.99. "
 							 "Its vtable (%s+0x%llX, %u slots) is laid out for 1.6. %s. The game will call the wrong functions of this class.",
-							pretty(cls).c_str(), ch.cls, ch.added, ch.insertAt, modName.c_str(), static_cast<unsigned long long>(vtRva), slots, ch.effect);
+							pretty(cls).c_str(), ch.cls, ch.added, where.c_str(), modName.c_str(), static_cast<unsigned long long>(vtRva), slots, ch.effect);
 					} else {
 						logf("  RTTI: INCOMPATIBLE VTABLE: plugin class %s derives from %s. The plugin was built for 1.7.99+, where that vtable "
-							 "has %u more slot(s) from index %u; this game does not. Its vtable (%s+0x%llX, %u slots) is laid out for 1.7: "
-							 "from index %u on the game calls the wrong functions of this class.",
-							pretty(cls).c_str(), ch.cls, ch.added, ch.insertAt, modName.c_str(), static_cast<unsigned long long>(vtRva), slots, ch.insertAt);
+							 "has %u more slot(s) %s; this game does not. Its vtable (%s+0x%llX, %u slots) is laid out for 1.7, so the game "
+							 "calls the wrong functions of this class from that point on.",
+							pretty(cls).c_str(), ch.cls, ch.added, where.c_str(), modName.c_str(), static_cast<unsigned long long>(vtRva), slots);
 					}
 				}
 			}

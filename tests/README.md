@@ -1,12 +1,16 @@
 # Tests
 
-`tests/run.sh` builds and runs the patch guard regression tests natively (g++ or clang++, any OS).
-They exercise the real decision code, `src/patchsite.cpp` and `src/insnlen.cpp`, which include no Windows
-header. `src/patchaudit.cpp` (the part that reads the running game and calls them) is not covered here: it
+`tests/run.sh` builds and runs the patch guard and vtable-change regression tests natively (g++ or clang++,
+any OS). They exercise the real decision code, `src/patchsite.cpp`, `src/insnlen.cpp` and `src/vtchange.cpp`,
+which include no Windows header. `src/patchaudit.cpp` (the part that reads the running game and calls them) is not covered here: it
 needs the game process.
 
 - `patchguard_test.cpp`: instruction lengths, the ID 40445 case (byte windows of that one call site from
   SkyrimSE.exe 1.6.1170 and 1.7.104), and one case per write shape and verdict.
+- `vtchange_test.cpp`: the per-subobject vtable rule (defect V1) and the four interfaces added for V2, with base
+  lists copied from SkyrimSE.exe 1.7.104 (`ThirdPersonState`, `JournalMenu`, `LookHandler`, ...).
+- `real_vtables.py`: the same rule on every vtable of the real 1.6.1170 and 1.7.104 executables. A vtable must be
+  flagged exactly when its slot count grew. Skipped when the executables are absent.
 - `real_40445.py`: the same ID 40445 checks on the real executables and Address Library files, read in place
   from `example-sources/` and `Address Library/`. Skipped when they are absent (they are not in the repository).
 

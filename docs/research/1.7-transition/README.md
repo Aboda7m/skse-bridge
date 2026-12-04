@@ -95,6 +95,11 @@ Found by reading this project's source. The logic is as stated; none has been re
 | D4 | `vmshadow.cpp` `scan_vm_layout` | Player-shadow detection relies on `@RE@@` names and an ID byte pattern anywhere in the file | Source only |
 | V2 | `rtti.cpp` `kChanges` | Four changed root interfaces missing (gamer profile, content searcher, marketplace, BNET) | Binary vtable list |
 
+Fixed in 0.8.0 development, not yet tested in game: **V1** (`src/vtchange.cpp`, per-subobject rule) and **V2** (the four
+interfaces added; their insertion points are unknown, so every slot is treated as moved). `tests/real_vtables.py` checks
+the rule on all 7,879 vtables present in both executables: it flags exactly the 56 that grew (one parser artefact
+excluded); the rule up to 0.7.4 also flagged 18 that did not change.
+
 Gaps (missing coverage, not defects):
 
 | ID | Summary | Evidence |

@@ -202,12 +202,20 @@ namespace bridge
 						continue;
 					}
 					const unsigned slot = static_cast<unsigned>(k);
+					if (vi.changed && dir != 0 && !vi.exactInsert) {
+						std::snprintf(buf, sizeof(buf),
+							"vtable %s+0x%X slot %u. %s gained %u slot(s) in 1.7.99 at a position that is not known, so no slot can be "
+							"mapped between the plugin's runtime and this game",
+							vi.cls.c_str(), vi.subobject, slot, vi.base.c_str(), vi.added);
+						note = buf;
+						return Kind::block;
+					}
 					if (vi.changed && dir < 0 && slot >= vi.insertAt) {
 						const int now = slot >= vi.insertAt + vi.added ? static_cast<int>(slot - vi.added) : -1;
 						std::snprintf(buf, sizeof(buf),
-							"vtable %s slot %u. The plugin was built for 1.7.99+, where %s has %u more slot(s) from index %u; on this game "
+							"vtable %s+0x%X slot %u. The plugin was built for 1.7.99+, where %s has %u more slot(s) from index %u; on this game "
 							"slot %u is a different function, and the function the plugin meant is %s",
-							vi.cls.c_str(), slot, vi.base.c_str(), vi.added, vi.insertAt, slot,
+							vi.cls.c_str(), vi.subobject, slot, vi.base.c_str(), vi.added, vi.insertAt, slot,
 							now >= 0 ? ("slot " + std::to_string(now)).c_str() : "not present in this runtime");
 						note = buf;
 						return Kind::block;
@@ -215,15 +223,18 @@ namespace bridge
 					if (vi.changed && dir > 0 && slot >= vi.insertAt) {
 						const int was = slot >= vi.insertAt + vi.added ? static_cast<int>(slot - vi.added) : -1;
 						std::snprintf(buf, sizeof(buf),
-							"vtable %s slot %u. %s gained %u slot(s) at index %u in 1.7.99: slot %u now holds %s; a plugin built for "
+							"vtable %s+0x%X slot %u. %s gained %u slot(s) at index %u in 1.7.99: slot %u now holds %s; a plugin built for "
 							"1.6.1170 that patches slot %u meant the function that is now slot %u",
-							vi.cls.c_str(), slot, vi.base.c_str(), vi.added, vi.insertAt, slot,
+							vi.cls.c_str(), vi.subobject, slot, vi.base.c_str(), vi.added, vi.insertAt, slot,
 							was >= 0 ? ("what 1.6.1170 had at slot " + std::to_string(was)).c_str() : "a function that did not exist in 1.6.1170",
 							slot, slot + vi.added);
 						note = buf;
 						return Kind::block;
 					}
-					std::snprintf(buf, sizeof(buf), "vtable %s slot %u%s", vi.cls.c_str(), slot, vi.changed ? " (before the inserted slots: unchanged)" : "");
+					std::snprintf(buf, sizeof(buf), "vtable %s+0x%X slot %u%s", vi.cls.c_str(), vi.subobject, slot,
+						vi.changed                ? " (before the inserted slots: unchanged)" :
+						vi.otherSubobjectChanged  ? " (this vtable is unchanged; another base of the class gained slots)" :
+													"");
 					note = buf;
 					return Kind::ok;
 				}

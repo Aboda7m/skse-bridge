@@ -240,10 +240,13 @@ namespace bridge
 	struct GameVtableInfo
 	{
 		std::string cls;               // class owning the vtable, from SkyrimSE.exe RTTI
-		bool        changed{ false };  // it is, or derives from, an interface that gained slots in 1.7.99
+		bool        changed{ false };  // this vtable's subobject is, or derives from, an interface that gained slots in 1.7.99
 		std::string base;              // that interface
 		unsigned    insertAt{ 0 };
 		unsigned    added{ 0 };
+		bool        exactInsert{ true };            // false: insertion point unknown, every slot treated as moved
+		std::uint32_t subobject{ 0 };               // offset of this vtable's subobject in the class (RTTI COL offset)
+		bool        otherSubobjectChanged{ false };  // unchanged here, but another vtable of the class changed
 	};
 	// False if `vtable` is not preceded by a valid RTTI locator in SkyrimSE.exe.
 	bool rtti_exe_vtable(std::uintptr_t vtable, GameVtableInfo& out);
