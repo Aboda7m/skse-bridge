@@ -16,3 +16,6 @@ python3 -B "$here/real_vtables.py" "$here/build/vtchange_test"
 ${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -o "$here/build/shadow_test" \
     "$here/shadow_test.cpp" "$here/../src/shadowlogic.cpp" "$here/../src/insnlen.cpp"
 "$here/build/shadow_test"
+${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -o "$here/build/remap_test" "$here/remap_test.cpp" "$here/../src/remaps.cpp"
+"$here/build/remap_test"
+python3 -B "$here/real_remaps.py" "$here/build/remap_test"

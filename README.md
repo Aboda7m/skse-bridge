@@ -98,6 +98,12 @@ own code.
 - **Newer plugins on an older game.** A plugin built for 1.7 on a 1.6 game, or for 1.6.1170 on 1.6.640, has the
   newer structure layouts compiled in. ID translation and the log help; the layouts still need a rebuild.
 
+## What's new in 0.8.5 (experimental)
+
+- Built-in remap 19275 -> 523540 (1.6.x -> 1.7.x). Fixes ItemPropertyManipulator 0.5.2 without a `compat\*.ids`
+  file; the same ID shows up in SlaveTatsNG's scan. 523540 is the only new ID at that place in 1.7.104 and has the
+  same code (checked on both executables by `tests/real_remaps.py`).
+
 ## What's new in 0.8.4 (experimental)
 
 - Missing-ID matches are sorted by what the ID named in the game: functions and globals (what plugins use) are

@@ -2,7 +2,7 @@
 
 `tests/run.sh` builds and runs the patch guard, vtable-change and shadow-object regression tests natively (g++ or
 clang++, any OS). They exercise the real decision code (`src/patchsite.cpp`, `src/insnlen.cpp`, `src/vtchange.cpp`,
-`src/shadowlogic.cpp`), which includes no Windows header. The parts that act on the running game (`patchaudit.cpp`,
+`src/shadowlogic.cpp`, `src/remaps.cpp`), which includes no Windows header. The parts that act on the running game (`patchaudit.cpp`,
 `vtadapt.cpp`, `vmshadow.cpp`) are not covered here: they need the game process.
 
 - `patchguard_test.cpp`: instruction lengths, the ID 40445 case (byte windows of that one call site from
@@ -15,6 +15,10 @@ clang++, any OS). They exercise the real decision code (`src/patchsite.cpp`, `sr
 - `shadow_test.cpp`: shadow-object decisions (D1, D2): instruction decoding (which register, what the instruction
   does with it), refusals, register restore after the single step, offset mapping, and game-code resolution through
   base subobjects (PlayerCharacter base offsets from both executables).
+- `remap_test.cpp`: the built-in remaps (`src/remaps.cpp`): direction, version gating (1.5.x, same side of a
+  boundary, reverse), neighbours left alone, one replacement per ID.
+- `real_remaps.py`: each built-in pair against the Address Library files (old ID only in 1.6.x, new only in 1.7.x),
+  and the code of pairs claimed equal (19275 / 523540) in both executables.
 - `real_40445.py`: the same ID 40445 checks on the real executables and Address Library files, read in place
   from `example-sources/` and `Address Library/`. Skipped when they are absent (they are not in the repository).
 

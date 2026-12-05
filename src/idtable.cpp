@@ -15,6 +15,7 @@
 // The table is built at runtime from the Address Library file the user installed.
 // Nothing from that file is embedded in, or shipped with, this plugin.
 #include "common.h"
+#include "remaps.h"
 
 #include <algorithm>
 
@@ -272,51 +273,10 @@ namespace bridge
 		return table;
 	}
 
-	// Source: CommonLibSSE-NG 9955ae3 (AE_CHECK(SKSE::RUNTIME_SSE_1_7_99, old, new) call sites). [Verified]
-	// Checked against Address Library v13 files: each old ID exists in 1.6.1170, is absent from 1.7.99 and
-	// 1.7.104, and each new ID exists in both. Same function signature on both sides of AE_CHECK.
+	// The pairs and the direction rule live in remaps.cpp (tested natively: tests/remap_test.cpp, tests/real_remaps.py).
 	RemapRules known_remaps(const Version& plugin, const Version& game)
 	{
-		struct Update
-		{
-			Version                                                     boundary;
-			std::vector<std::pair<std::uint64_t, std::uint64_t>>      pairs;  // old ID (before) -> new ID (from boundary on)
-		};
-		static const Update kUpdates[] = {
-			// CommonLibSSE-NG 539d4ce AE_CHECK(SKSE::RUNTIME_SSE_1_6_1130, old, new) call sites [Verified]
-			{ Version{ { 1, 6, 1130, 0 } }, {
-				{ 21890, 441582 },
-				{ 69188, 443410 },   // BSScaleformTranslator::GetCachedString (src/RE/B/BSScaleformTranslator.cpp:9)
-				{ 405935, 504099 },
-			} },
-			// CommonLibSSE-NG 9955ae3 AE_CHECK(SKSE::RUNTIME_SSE_1_7_99, old, new) call sites [Verified]; checked against
-			// Address Library v13: each old ID exists in 1.6.1170 and not in 1.7.99/1.7.104, each new ID in both.
-			{ Version{ { 1, 7, 99, 0 } }, {
-				{ 47286, 523983 },  // CombatUtilities GetAngleToProjectedTarget  (include/RE/C/CombatUtilities.h:15)
-				{ 82331, 524270 },  // BSScaleformManager::IsValidName            (src/RE/B/BSScaleformManager.cpp:21)
-				{ 77235, 524254 },  // BSGraphics::Renderer::RequestWindowResize  (src/RE/R/Renderer.cpp:112)
-				{ 13358, 523463 },  // TES::GetWaterHeight                        (src/RE/T/TES.cpp:209)
-				// SSE Engine Fixes 1.7.99 port (aers/EngineFixesSkyrim64 9cbcdc6 -> eccbc69); 107551 only in 1.6.1170, 527785 only
-				// in 1.7.x Address Libraries (docs/research/1.7-transition, gap R1). [Verified]
-				{ 107551, 527785 },
-			} },
-		};
-		RemapRules out;
-		if (plugin.v[0] != 1 || plugin.v[1] < 6 || game.v[0] != 1 || game.v[1] < 6) {
-			return out;  // Address Library IDs of 1.5.x use a different numbering
-		}
-		for (const auto& u : kUpdates) {
-			const bool forward = plugin.less(u.boundary) && !game.less(u.boundary);
-			const bool reverse = game.less(u.boundary) && !plugin.less(u.boundary);
-			for (const auto& [o, n] : u.pairs) {
-				if (forward) {
-					out.emplace_back(o, n);
-				} else if (reverse) {
-					out.emplace_back(n, o);
-				}
-			}
-		}
-		return out;
+		return known_remap_pairs(plugin.v, game.v);
 	}
 
 	RemapRules infer_remaps(const std::vector<IdEntry>& plugin, const std::vector<IdEntry>& game)
