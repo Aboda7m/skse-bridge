@@ -19,3 +19,5 @@ ${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -o "$here/build/shadow_test" \
 ${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -o "$here/build/remap_test" "$here/remap_test.cpp" "$here/../src/remaps.cpp"
 "$here/build/remap_test"
 python3 -B "$here/real_remaps.py" "$here/build/remap_test"
+${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -o "$here/build/loadrules_test" "$here/loadrules_test.cpp" "$here/../src/loadrules.cpp"
+"$here/build/loadrules_test"

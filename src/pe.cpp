@@ -282,9 +282,11 @@ namespace bridge
 			std::memcpy(author, v.author, 256);
 			logf("  SKSEPlugin_Version: dataVersion=%u pluginVersion=%s name=\"%s\" author=\"%s\"", v.dataVersion,
 				Version::unpack(v.pluginVersion).str('.').c_str(), name, author);
-			logf("    versionIndependence=0x%X (AddressLibrary=%d Signatures=%d StructsPost629=%d) versionIndependenceEx=0x%X (NoStructUse=%d) xseMinimum=%s",
+			logf("    versionIndependence=0x%X (AddressLibrary=%d Signatures=%d StructsPost629=%d) versionIndependenceEx=0x%X (NoStructUse=%d "
+				 "AddressLibraryV5=%d) xseMinimum=%s",
 				v.versionIndependence, (v.versionIndependence & 1) ? 1 : 0, (v.versionIndependence & 2) ? 1 : 0,
 				(v.versionIndependence & 4) ? 1 : 0, v.versionIndependenceEx, (v.versionIndependenceEx & 1) ? 1 : 0,
+				(v.versionIndependenceEx & 2) ? 1 : 0,
 				Version::unpack(v.xseMinimum).str('.').c_str());
 			line.clear();
 			for (const auto cv : v.compatibleVersions) {

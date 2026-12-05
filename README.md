@@ -98,6 +98,16 @@ own code.
 - **Newer plugins on an older game.** A plugin built for 1.7 on a 1.6 game, or for 1.6.1170 on 1.6.640, has the
   newer structure layouts compiled in. ID translation and the log help; the layouts still need a rebuild.
 
+## What's new in 0.8.6 (experimental)
+
+- A hosted plugin that declares the 1.7 Address Library (AddressLibraryV5 bit, set by CommonLibSSE-NG 9955ae3 and
+  later) is now loaded natively on 1.7.99+: no 1.6.1170 spoof, no ID translation, no shadow VM. Before, such a plugin
+  was translated as 1.6.1170 and so took its 1.6 IDs and 1.6 structure layouts (SlaveTatsNG 0.9.5 read SkyrimVM at
+  +0x200 through the shadow). These plugins don't need the bridge: SKSE 2.3 loads them from `Data\SKSE\Plugins`.
+- The version line of each hosted plugin now shows `AddressLibraryV5=0/1`.
+- SlaveTatsNG's startup crash is its own check: it stops with "Could not find skee dll" when RaceMenu (skee64.dll)
+  is not loaded. It needs a RaceMenu build for the running game; the bridge can't supply one.
+
 ## What's new in 0.8.5 (experimental)
 
 - Built-in remap 19275 -> 523540 (1.6.x -> 1.7.x). Fixes ItemPropertyManipulator 0.5.2 without a `compat\*.ids`

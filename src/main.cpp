@@ -5,6 +5,7 @@
 // and Address Library ID lookups. What it cannot adapt: struct layouts, vtable slots, or any
 // change in what the game code behind an ID does.
 #include "common.h"
+#include "loadrules.h"
 #include "trace.h"
 
 #include <algorithm>
@@ -645,6 +646,13 @@ namespace bridge
 			}
 
 			const auto& vd = rep.versionData;
+			if (rep.hasVersionData && reads_own_v5_library(vd.versionIndependence, vd.versionIndependenceEx, pf.real.v)) {
+				// Built with a 1.7-aware CommonLib (it sets the bit SKSE 2.3 checks): it picks its own IDs and layouts for this
+				// game. Translated as 1.6.1170 it would pick the 1.6 ones (SlaveTatsNG 0.9.5: 1.6 IDs, 1.6 SkyrimVM layout).
+				p.why = "declares the 1.7 Address Library (AddressLibraryV5): reads its own IDs for this game, loaded natively. "
+				        "SKSE can also load it directly from Data\\SKSE\\Plugins";
+				return p;
+			}
 			const bool  independent = vd.versionIndependence & (PluginVersionData::kVersionIndependent_AddressLibraryPostAE | PluginVersionData::kVersionIndependent_Signatures);
 			if (rep.hasVersionData && !independent && vd.compatibleVersions[0]) {
 				for (const auto cv : vd.compatibleVersions) {
@@ -745,6 +753,8 @@ namespace bridge
 
 			// Shadow evidence. The layout the plugin was built for: code evidence, else the version it is presented, else its target.
 			const bool game17 = pf.ok && pf.real.at_least(1, 7, 99);
+			const bool v5Native = pf.ok && rep.hasVersionData &&
+			                      reads_own_v5_library(rep.versionData.versionIndependence, rep.versionData.versionIndependenceEx, pf.real.v);
 			Version    built = plan.target;
 			if (ch.present == 1) {
 				built = ch.presentVer;
@@ -781,6 +791,12 @@ namespace bridge
 						 "188 (+1) and 264 (+5): a plugin reading them by index from 188 on gets a different form (G1; not translated, "
 						 "check this plugin's features that use default keywords/forms).",
 						vs.defaultObjectRefs);
+				}
+				if (v5Native && !plugin17) {
+					// A V5 CommonLib carries both layouts and picks by runtime; a 1.6 offset in its code is the other branch.
+					logf("  SkyrimVM/PlayerCharacter: plugin declares AddressLibraryV5; it selects the layout for this runtime itself (1.6 offsets "
+						 "in its code are its pre-1.7 branch). No shadow.");
+					plugin17 = game17;
 				}
 				wantVm = vs.idRefs && plugin17 != game17;
 				wantPlayer = vs.playerRefs && !vs.playerSinks.empty() && plugin17 != game17;

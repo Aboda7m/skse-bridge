@@ -36,3 +36,5 @@ the call a 1.6.1170 plugin hooks at +0x282 is at +0x268 in 1.7.104; +0x282 is in
   same offset in 1.7.104: 236,504 are still a call or jump (ok), 2,567 are inside an instruction (blocked;
   all were approved before), 551 are on a boundary of something else (allowed with a WARNING line).
   On their own runtime all 239,622 are judged ok.
+- `loadrules_test.cpp`: which hosted plugins are left to their own 1.7 Address Library (`src/loadrules.cpp`):
+  AddressLibraryV5 + Address Library independence on 1.7.99 and later; SlaveTatsNG 0.9.5's flags as a case.
