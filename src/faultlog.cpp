@@ -19,6 +19,18 @@ namespace bridge
 {
 	namespace
 	{
+		// True while the process is exiting (ntdll is running DLL detach / static destructors). A fault then is a
+		// plugin's own shutdown code, not something that happened while playing.
+		bool process_exiting()
+		{
+			using Fn = BOOLEAN(NTAPI*)();
+			static const Fn fn = [] {
+				const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+				return ntdll ? reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(ntdll, "RtlDllShutdownInProgress"))) : nullptr;
+			}();
+			return fn && fn();
+		}
+
 		struct Hosted
 		{
 			std::uintptr_t base, end;
@@ -236,6 +248,10 @@ namespace bridge
 					logf("[fault] first-chance exception 0x%08lX at %s (thread %lu)%s", static_cast<unsigned long>(code), where(ip).c_str(),
 						static_cast<unsigned long>(GetCurrentThreadId()),
 						culprit ? "  <- inside a hosted plugin" : (onStack ? "  <- called from a hosted plugin" : ""));
+					if (process_exiting()) {
+						logf("[fault]   during process exit (DLL unload / static destructors): the game was already closing; "
+							 "this is the plugin's own shutdown code, not a gameplay crash");
+					}
 					if (code == EXCEPTION_ACCESS_VIOLATION && er.NumberParameters >= 2) {
 						const auto kind = er.ExceptionInformation[0];
 						logf("[fault]   %s address 0x%llX%s", kind == 0 ? "read" : (kind == 1 ? "write" : "execute"),

@@ -63,6 +63,8 @@ Tested on Skyrim 1.7.104 with SKSE 2.3.1.
 | Improved Camera SE 1.1.2 | Loads and runs since 0.4.0; a few features are disabled by the patch guard (see log) |
 | MaxsuDetectionMeter 1.0.8 (Detection Meter NG) | Loads and works (0.7.3); its 3 hooks checked against both executables: same functions |
 | BookNavigation | Loads and works (0.7.3) |
+| SlaveTatsNG 0.9.5 | Loaded natively since 0.8.6 (it is a 1.7 build; SKSE can also load it directly). Needs RaceMenu and JContainers |
+| SlaveTatsGUI-MCP 0.1.0 | Translated; uses the built-in 19275 -> 523540 remap and gets SlaveTatsNG's messages through the bridge. Tattoos apply in game (0.8.6) |
 
 Other plugins have not been tested. Results vary with each plugin's implementation.
 
@@ -98,6 +100,16 @@ own code.
 - **Newer plugins on an older game.** A plugin built for 1.7 on a 1.6 game, or for 1.6.1170 on 1.6.640, has the
   newer structure layouts compiled in. ID translation and the log help; the layouts still need a rebuild.
 
+## What's new in 0.8.7 (experimental)
+
+- A fault during process exit (DLL unload, static destructors) is now marked as such in the log: the game was
+  already closing, so it is the plugin's own shutdown code and not a gameplay crash.
+- Tested: SlaveTatsNG 0.9.5 (loaded natively) together with SlaveTatsGUI-MCP 0.1.0 (translated) on 1.7.104 with
+  RaceMenu and JContainers: tattoos apply. The GUI plugin uses the built-in 19275 -> 523540 remap from 0.8.5, and
+  SlaveTatsNG's message to it is routed inside the bridge (`routing message type 1 from SlaveTatsNG`).
+- The fixes of 0.8.6 for the wrong "report game version" question (AddressLibraryV5 plugins are never asked, single
+  version constants are no longer taken for a list) are in this build.
+
 ## What's new in 0.8.6 (experimental)
 
 - A hosted plugin that declares the 1.7 Address Library (AddressLibraryV5 bit, set by CommonLibSSE-NG 9955ae3 and
@@ -105,6 +117,9 @@ own code.
   was translated as 1.6.1170 and so took its 1.6 IDs and 1.6 structure layouts (SlaveTatsNG 0.9.5 read SkyrimVM at
   +0x200 through the shadow). These plugins don't need the bridge: SKSE 2.3 loads them from `Data\SKSE\Plugins`.
 - The version line of each hosted plugin now shows `AddressLibraryV5=0/1`.
+- No more "report game version …" question for these plugins, and a saved `present_version` is ignored for them.
+  The supported-runtimes scan also needs at least 2 versions in a row: one version alone is a constant in the code
+  (SlaveTatsNG 0.9.5 has CommonLib's 1.6.629 constant), not a list, and gave a wrong "report 1.6.629.0" question.
 - SlaveTatsNG's startup crash is its own check: it stops with "Could not find skee dll" when RaceMenu (skee64.dll)
   is not loaded. It needs a RaceMenu build for the running game; the bridge can't supply one.
 

@@ -542,7 +542,9 @@ namespace bridge
 					run.push_back(at(j));
 					j += 8;
 				}
-				if (run.size() > best.size()) {
+				// A list has at least 2 entries: one lone version is a constant in the code (CommonLib's
+				// RUNTIME_SSE_1_6_629 in a `>=` check, as in SlaveTatsNG 0.9.5), not the runtimes the plugin accepts.
+				if (run.size() >= 2 && run.size() > best.size()) {
 					best = run;
 				}
 				i = j - 2;
@@ -731,7 +733,9 @@ namespace bridge
 			// Present-version candidate: the plugin carries a list of supported runtimes that excludes this game.
 			Version presentCand{};
 			bool    wantPresent = false;
-			if (pf.ok && !plan.translate) {
+			const bool ownV5 = pf.ok && rep.hasVersionData &&
+			                   reads_own_v5_library(rep.versionData.versionIndependence, rep.versionData.versionIndependenceEx, pf.real.v);
+			if (pf.ok && !plan.translate && !ownV5) {  // a V5 plugin picks this game's library itself; never present another version
 				const auto list = supported_list(path);
 				if (!list.empty()) {
 					std::string names;
@@ -747,16 +751,19 @@ namespace bridge
 					wantPresent = !hasGame;
 				}
 			}
-			if (ch.present == 1) {
+			if (ch.present == 1 && !ownV5) {
 				wantPresent = true;  // a saved or migrated choice also applies when nothing was detected
+			}
+			if (ch.present == 1 && ownV5) {
+				logf("  present_version saved in %s is ignored: the plugin declares AddressLibraryV5 and reads this game's library itself",
+					narrow(choices_path(file)).c_str());
 			}
 
 			// Shadow evidence. The layout the plugin was built for: code evidence, else the version it is presented, else its target.
 			const bool game17 = pf.ok && pf.real.at_least(1, 7, 99);
-			const bool v5Native = pf.ok && rep.hasVersionData &&
-			                      reads_own_v5_library(rep.versionData.versionIndependence, rep.versionData.versionIndependenceEx, pf.real.v);
+			const bool v5Native = ownV5;
 			Version    built = plan.target;
-			if (ch.present == 1) {
+			if (ch.present == 1 && !ownV5) {
 				built = ch.presentVer;
 			} else if (wantPresent && ch.present < 0) {
 				built = presentCand;
@@ -844,7 +851,7 @@ namespace bridge
 				logf("  choices: saved to %s", narrow(choices_path(file)).c_str());
 			}
 
-			const bool hasPresent = ch.present == 1;
+			const bool hasPresent = ch.present == 1 && !ownV5;
 			const Version presentVersion = ch.presentVer;
 			if (hasPresent) {
 				if (!plan.translate) {
