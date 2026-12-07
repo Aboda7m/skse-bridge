@@ -124,6 +124,28 @@ int main()
 	game("whole object", pc16, true, false, 0, 0x2D8, -1, Rule::gameLayout, 0x2D8);
 	game("same layout", pc16, false, false, 0x2E0, 0x2E0, -1, Rule::sameLayout, 0x2E0);
 
+	// ---- global read as [offset + module base] (Bruiser 1.1.0 +0x3C958, CommonLib REL::ID getter) ----
+	{
+		// Values from the 2026-12-07 crash: rax = 0x3941000 (ID 400475's offset), rbx = SkyrimSE.exe base.
+		const std::uint64_t exe = 0x7FF671120000, off = 0x3941000, fault = 0x7FF674A61000;
+		const Insn d = dec({ 0x48, 0x8B, 0x04, 0x18 });  // mov rax,[rax+rbx]
+		expect(d.ok && d.base == 0 && d.index == 3 && d.scale == 1 && d.disp == 0, "decode mov rax,[rax+rbx]: base rax, index rbx, disp 0");
+		const int reg = pick_sum_reg(d, off, exe, fault);
+		expect(reg == 0, "sum    [rax+rbx] adds up to the shadow global -> carry the redirect in rax");
+		expect(check(d, reg) == Refusal::none, "check  mov rax,[rax+rbx] with rax -> none");
+		// rax receives the loaded value: after the step it keeps the loaded pointer, not the moved offset.
+		expect(restore(d, reg, off, off + 0x1234, 0xABCDEF) == 0xABCDEF, "restore rax after the load keeps the loaded value");
+		expect(pick_sum_reg(d, off, exe, fault + 8) == -1, "sum    registers that do not add up to the fault -> refused");
+		const Insn ds = dec({ 0x48, 0x8B, 0x44, 0x18, 0x08 });  // mov rax,[rax+rbx+8]
+		expect(ds.disp == 8 && pick_sum_reg(ds, off, exe, fault + 8) == 0, "sum    [rax+rbx+8] with disp 8 -> rax");
+		const Insn dn = dec({ 0x48, 0x8B, 0x0C, 0x24 });  // mov rcx,[rsp]: no index
+		expect(pick_sum_reg(dn, fault, 0, fault) == -1, "sum    single-register operand -> not this rule");
+		const Insn dx = dec({ 0x48, 0x8B, 0x04, 0x5C });  // mov rax,[rsp+rbx*2]: base rsp, index scaled
+		expect(pick_sum_reg(dx, 0x100, (fault - 0x100) / 2, fault) == -1, "sum    base rsp, index scaled -> refused");
+		const Insn dst = dec({ 0x48, 0x89, 0x04, 0x18 });  // mov [rax+rbx],rax: stores the base register
+		expect(pick_sum_reg(dst, off, exe, fault) == 3, "sum    mov [rax+rbx],rax stores rax -> carry it in rbx instead");
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

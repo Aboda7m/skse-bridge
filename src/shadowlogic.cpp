@@ -149,6 +149,12 @@ namespace bridge::shadow
 		} else {
 			d.base = rm | (rexB ? 8 : 0);
 		}
+		if (mod == 1 && p + 1 <= end) {
+			d.disp = static_cast<std::int8_t>(*p);
+		} else if ((mod == 2 || (mod == 0 && d.base < 0)) && p + 4 <= end) {
+			d.disp = static_cast<std::int32_t>(static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8) |
+			                                   (static_cast<std::uint32_t>(p[2]) << 16) | (static_cast<std::uint32_t>(p[3]) << 24));
+		}
 		d.ok = d.base >= 0 || d.index >= 0;
 
 		// What the instruction does with ModRM.reg (only where it is a general-purpose register).
@@ -218,6 +224,24 @@ namespace bridge::shadow
 			return Refusal::storesPointer;
 		}
 		return Refusal::none;
+	}
+
+	int pick_sum_reg(const Insn& d, std::uint64_t baseVal, std::uint64_t indexVal, std::uint64_t fault) noexcept
+	{
+		if (!d.ok || d.string || d.base < 0 || d.index < 0 || d.base == d.index) {
+			return -1;
+		}
+		const std::uint64_t addr = baseVal + indexVal * static_cast<std::uint64_t>(d.scale) + static_cast<std::uint64_t>(d.disp);
+		if (addr != fault) {
+			return -1;  // the registers do not add up to the faulting address: not understood
+		}
+		if (check(d, d.base) == Refusal::none) {
+			return d.base;
+		}
+		if (d.scale == 1 && check(d, d.index) == Refusal::none) {
+			return d.index;
+		}
+		return -1;
 	}
 
 	const char* refusal_name(Refusal r) noexcept

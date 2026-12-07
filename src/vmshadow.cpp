@@ -301,7 +301,13 @@ namespace bridge
 			Region&            r = g_regions[cls];
 			const ClassDef&    k = kClasses[cls];
 			const shadow::Insn d = shadow::decode(reinterpret_cast<const std::uint8_t*>(c->Rip), code_avail(c->Rip));
-			const int          reg = pick_reg(d, c, fault);
+			int                reg = pick_reg(d, c, fault);
+			if (reg < 0 && d.ok && d.base >= 0 && d.index >= 0 && fault >= reinterpret_cast<std::uintptr_t>(r.g) &&
+				fault < reinterpret_cast<std::uintptr_t>(r.g) + kPage) {
+				// The global read as [offset + module base] (CommonLib REL::ID): neither register is near the shadow
+				// global, their sum is. Only for the global page: member accesses keep the near-the-fault rule.
+				reg = shadow::pick_sum_reg(d, *reg_ptr(c, d.base), *reg_ptr(c, d.index), fault);
+			}
 			if (const auto why = shadow::check(d, reg); why != shadow::Refusal::none) {
 				log_refused(write ? "write" : "read", k.name, c, shadow::refusal_name(why));
 				return EXCEPTION_CONTINUE_SEARCH;

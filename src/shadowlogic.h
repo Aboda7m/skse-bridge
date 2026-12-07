@@ -17,6 +17,7 @@ namespace bridge::shadow
 		int         base{ -1 };        // memory operand base register (0..15), -1 none
 		int         index{ -1 };       // index register, -1 none
 		int         scale{ 1 };
+		std::int64_t disp{ 0 };        // memory operand displacement (sign-extended)
 		int         gpr{ -1 };         // ModRM.reg when the opcode uses it as a general-purpose register, else -1
 		bool        gprWritten{ false };  // the instruction writes `gpr` (mov r,[m]; add r,[m]; movzx; cmovcc ...)
 		bool        gprStored{ false };   // the instruction writes `gpr` (or a value made from it) to memory
@@ -37,6 +38,11 @@ namespace bridge::shadow
 		exchange,        // xchg/xadd/cmpxchg with the pointer register as the exchanged value
 	};
 	[[nodiscard]] Refusal check(const Insn& d, int reg) noexcept;
+
+	// A [base+index*scale+disp] operand where neither register alone is near the fault, but the sum is exactly the
+	// fault: CommonLib's REL::ID reads `mov rax,[rax+rbx]` (rax = the ID's offset, rbx = the game's module base).
+	// Returns the register that can carry the redirect (the whole delta, so base, or index when scale is 1), or -1.
+	[[nodiscard]] int pick_sum_reg(const Insn& d, std::uint64_t baseVal, std::uint64_t indexVal, std::uint64_t fault) noexcept;
 	[[nodiscard]] const char* refusal_name(Refusal r) noexcept;
 
 	// After the single step: the value to put back in a redirected register. `orig` was its value (shadow space),

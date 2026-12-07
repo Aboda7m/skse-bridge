@@ -111,6 +111,11 @@ own code.
   the getter to its callers and takes their +0x200/+0x210 reads as layout evidence. Same for the PlayerCharacter
   singleton (403521). Found with BruiserHandToHandSKSEPlugin 1.1.0 (hand-to-hand XP is given through
   Game.GetPlayerExperience/SetPlayerExperience).
+- **Shadow global read as `[offset + module base]`.** The same getters read the singleton pointer with
+  `mov rax,[rax+rbx]`: one register holds the ID's offset, the other the game's base address, and neither is near
+  the shadow global on its own. The shadow refused that read ("no register base near the fault") and the plugin
+  crashed at its first SkyrimVM use (Bruiser: on hand-to-hand level-up). A two-register read of the shadow global
+  is now redirected when the registers add up exactly to the faulting address; member reads keep the old rule.
 - **Fewer false missing IDs.** The per-plugin missing-ID scan now reads immediates from decoded instructions (from
   the plugin's .pdata), not from raw bytes, so a displacement like `[rsp+0x204]` is no longer reported as ID 132132
   (Bruiser), and SE/VR entries of a VariantID built on the stack are no longer taken for this runtime's IDs. On the
