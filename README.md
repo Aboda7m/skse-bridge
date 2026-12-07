@@ -65,6 +65,7 @@ Tested on Skyrim 1.7.104 with SKSE 2.3.1.
 | BookNavigation | Loads and works (0.7.3) |
 | SlaveTatsNG 0.9.5 | Loaded natively since 0.8.6 (it is a 1.7 build; SKSE can also load it directly). Needs RaceMenu and JContainers |
 | SlaveTatsGUI-MCP 0.1.0 | Translated; uses the built-in 19275 -> 523540 remap and gets SlaveTatsNG's messages through the bridge. Tattoos apply in game (0.8.6) |
+| BruiserHandToHandSKSEPlugin 1.1.0 | Loads; XP from hand-to-hand needs the shadow VM (0.8.8 detects it). In-game test pending |
 
 Other plugins have not been tested. Results vary with each plugin's implementation.
 
@@ -99,6 +100,22 @@ own code.
   their own library for the running game, and their compiled-in structure layouts must match it.
 - **Newer plugins on an older game.** A plugin built for 1.7 on a 1.6 game, or for 1.6.1170 on 1.6.640, has the
   newer structure layouts compiled in. ID translation and the log help; the layouts still need a rebuild.
+
+## What's new in 0.8.8 (experimental)
+
+- **Shadow VM for plugins that keep the SkyrimVM ID in a table.** Some CommonLib builds store `RELOCATION_ID(514315,
+  400475)` as a constant table in read-only data and load it with a small getter, instead of putting 400475 in an
+  instruction. The bridge only looked for the instruction form, so it did not see that such a plugin uses SkyrimVM,
+  did not offer the shadow VM, and the plugin read 1.7's SkyrimVM at the 1.6 offset (+0x200 instead of +0x210). Its
+  Papyrus calls then went to the wrong object: no effect, or a crash. The scan now also finds these tables, follows
+  the getter to its callers and takes their +0x200/+0x210 reads as layout evidence. Same for the PlayerCharacter
+  singleton (403521). Found with BruiserHandToHandSKSEPlugin 1.1.0 (hand-to-hand XP is given through
+  Game.GetPlayerExperience/SetPlayerExperience).
+- **Fewer false missing IDs.** The per-plugin missing-ID scan now reads immediates from decoded instructions (from
+  the plugin's .pdata), not from raw bytes, so a displacement like `[rsp+0x204]` is no longer reported as ID 132132
+  (Bruiser), and SE/VR entries of a VariantID built on the stack are no longer taken for this runtime's IDs. On the
+  test DLLs: Bruiser 132132 and Improved Camera 13492/13504/13508/13520/13616/153745 were all such matches and are
+  gone. VariantID tables in read-only data that code loads are now counted as uses.
 
 ## What's new in 0.8.7 (experimental)
 

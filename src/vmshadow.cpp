@@ -30,6 +30,7 @@
 // operands per instruction. Reads of a member that does not exist (or of an object not created yet) see zeros;
 // writes to it are discarded.
 #include "common.h"
+#include "idscan.h"
 #include "shadowlogic.h"
 #include "trace.h"
 
@@ -620,6 +621,18 @@ namespace bridge
 					}
 				}
 			}
+		}
+		// Singletons reached through a VariantID table in read-only data instead of an immediate (idscan.h):
+		// RELOCATION_ID(514315, 400475) SkyrimVM, RELOCATION_ID(517014, 403521) PlayerCharacter.
+		idscan::Image img;
+		if (idscan::parse(d, img)) {
+			const auto vm = idscan::singleton_tables(img, 514315, 400475, 0x200, 0x210);
+			out.idRefs += vm.tables;
+			out.votes16 += vm.votes16;
+			out.votes17 += vm.votes17;
+			out.sites.insert(out.sites.end(), vm.sites.begin(), vm.sites.end());
+			out.idTables = vm.tables;
+			out.playerRefs += idscan::singleton_tables(img, 517014, 403521, 0, 0).tables;
 		}
 		out.layout = out.votes17 > out.votes16 ? 17 : (out.votes16 > out.votes17 ? 16 : 0);
 		// PlayerCharacter: singleton ID 403521 in code, and RTTI of sinks for the event sources that moved in 1.7.99.

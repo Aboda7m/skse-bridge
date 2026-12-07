@@ -783,7 +783,8 @@ namespace bridge
 						std::snprintf(bf, sizeof(bf), " +0x%X", vs.sites[i]);
 						sites += bf;
 					}
-					logf("  SkyrimVM: %u reference(s) to the singleton ID; reads at +0x200: %u, +0x210: %u ->%s layout %s (%s)%s", vs.idRefs, vs.votes16,
+					logf("  SkyrimVM: %u reference(s) to the singleton ID (%u as a VariantID table); reads at +0x200: %u, +0x210: %u ->%s layout %s (%s)%s",
+						vs.idRefs, vs.idTables, vs.votes16,
 						vs.votes17, vs.layout ? "" : " assumed", plugin17 ? "1.7" : "1.6", vs.layout ? "code evidence" : "from the version it was built for", sites.c_str());
 				}
 				for (const auto& e : vs.playerSinks) {

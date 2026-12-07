@@ -335,7 +335,8 @@ namespace bridge
 	};
 	struct VmScan
 	{
-		unsigned                   idRefs{ 0 };   // immediates 400475 (SkyrimVM singleton ID) in code
+		unsigned                   idRefs{ 0 };   // immediates 400475 (SkyrimVM singleton ID) in code, plus VariantID tables
+		unsigned                   idTables{ 0 }; // ... of which VariantID tables { 514315, 400475 } in read-only data
 		unsigned                   votes16{ 0 };  // ... followed by mov r64,[r64+0x200]
 		unsigned                   votes17{ 0 };  // ... followed by mov r64,[r64+0x210]
 		int                        layout{ 0 };   // 16, 17 or 0 (no evidence)

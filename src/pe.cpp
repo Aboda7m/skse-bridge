@@ -1,5 +1,6 @@
 // Read-only inspection of a legacy DLL file. The file is parsed from disk; nothing is executed.
 #include "common.h"
+#include "idscan.h"
 
 #include <bcrypt.h>
 
@@ -326,44 +327,21 @@ namespace bridge
 
 	std::vector<std::uint64_t> code_id_immediates(const std::wstring& path, const std::vector<std::uint64_t>& candidates)
 	{
+		// Decoded immediates and VariantID tables in read-only data (idscan.h).
 		std::vector<std::uint64_t> out;
 		std::vector<std::uint8_t>  d;
 		std::string                err;
-		if (candidates.empty() || !read_file(path, d, err) || d.size() < 0x400) {
+		idscan::Image              img;
+		if (candidates.empty() || !read_file(path, d, err) || !idscan::parse(d, img)) {
 			return out;
 		}
 		std::vector<std::uint64_t> ids(candidates);
 		std::sort(ids.begin(), ids.end());
-		const auto pe = *reinterpret_cast<const std::uint32_t*>(&d[0x3C]);
-		if (pe + sizeof(IMAGE_NT_HEADERS64) > d.size()) {
-			return out;
-		}
-		const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(&d[pe]);
-		const auto* sec = IMAGE_FIRST_SECTION(nt);
-		if (reinterpret_cast<const std::uint8_t*>(sec + nt->FileHeader.NumberOfSections) > d.data() + d.size()) {
-			return out;
-		}
-		std::vector<std::uint64_t> hit;
-		for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
-			if (!(sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE)) {
-				continue;
-			}
-			const std::size_t lo = sec[i].PointerToRawData, hi = std::min<std::size_t>(d.size(), lo + sec[i].SizeOfRawData);
-			for (std::size_t p = lo + 4; p + 4 <= hi; ++p) {
-				const std::uint8_t b = d[p - 1];
-				const bool movImm = b >= 0xB8 && b <= 0xBF;                                       // mov r32, imm32
-				const bool stackImm = d[p - 4] == 0xC7 && d[p - 3] == 0x44 && d[p - 2] == 0x24;  // mov dword [rsp+x], imm32
-				if (!movImm && !stackImm) {
-					continue;
-				}
-				const std::uint32_t v = *reinterpret_cast<const std::uint32_t*>(&d[p]);
-				if (std::binary_search(ids.begin(), ids.end(), static_cast<std::uint64_t>(v))) {
-					hit.push_back(v);
-				}
-			}
-		}
-		std::sort(hit.begin(), hit.end());
-		hit.erase(std::unique(hit.begin(), hit.end()), hit.end());
-		return hit;
+		out = idscan::code_ids(img, ids);
+		const auto tab = idscan::table_ids(img, ids);
+		out.insert(out.end(), tab.begin(), tab.end());
+		std::sort(out.begin(), out.end());
+		out.erase(std::unique(out.begin(), out.end()), out.end());
+		return out;
 	}
 }
