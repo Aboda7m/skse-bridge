@@ -1,0 +1,45 @@
+# Before the fix, 2026-12-07 13:14. SKSE-Bridge.log excerpt, then Crash Logger excerpt (system/module lists removed).
+
+[2026-12-07 13:14:22.124] [t35196]   SkyrimVM: 1 reference(s) to the singleton ID (1 as a VariantID table); reads at +0x200: 1, +0x210: 0 -> layout 1.6 (code evidence) +0x3ACEE
+[2026-12-07 13:14:22.127] [t35196]   vm-shadow: ON
+[2026-12-07 13:14:22.132] [t35196] [shadow] EXPERIMENTAL shadow SkyrimVM ready: game layout 1.7, global 00007FF674A61000 (real global SkyrimSE.exe+0x21A36E0), shadow 00007FF674A62000 (+0x9000)
+[2026-12-07 13:14:22.176] [t35196]   shadow: ID 400475 (SkyrimVM) in this plugin's table -> shadow global
+[2026-12-07 13:14:22.245] [t35196] [shadow] BruiserHandToHandSKSEPlugin.dll uses the shadow(s) SkyrimVM with the 1.6 layout
+[2026-12-07 13:14:57.204] [t37488] [shadow] REFUSED read on SkyrimVM at RIP 00007FF8C384C958 (bytes 48 8B 04 18 48 8B 5C 24): no register base near the fault (RIP-relative, absolute or unknown form). Left to fault: the game stops here instead of touching the wrong memory.
+[2026-12-07 13:14:57.207] [t37488] [fault] first-chance exception 0xC0000005 at BruiserHandToHandSKSEPlugin.dll+0x3C958 (thread 37488)  <- inside a hosted plugin
+[2026-12-07 13:14:57.209] [t37488] [fault]   read address 0x7FF674A61000
+[2026-12-07 13:14:57.210] [t37488] [fault]   #00 BruiserHandToHandSKSEPlugin.dll+0x3C958
+[2026-12-07 13:14:57.212] [t37488] [fault]   #01 BruiserHandToHandSKSEPlugin.dll+0x3ACE9
+[2026-12-07 13:14:57.214] [t37488] [fault]   #02 BruiserHandToHandSKSEPlugin.dll+0x2413B
+[2026-12-07 13:14:57.216] [t37488] [fault]   #03 BruiserHandToHandSKSEPlugin.dll+0x26240
+
+CRASH TIME: 2026-12-07 13:14:57
+Skyrim SSE v1.7.104
+CrashLoggerSSE v1-27-0-0 Oct 25 2026 06:20:14
+
+Unhandled exception "EXCEPTION_ACCESS_VIOLATION" at 0x7FF8C384C958 BruiserHandToHandSKSEPlugin.dll+003C958	mov rax, [rax+rbx*1]
+Exception Flags: 0x00000000 (Continuable)
+Number of Parameters: 2
+Exception Thread ID: 37488
+Access Violation: Tried to read memory at 0x7FF674A61000
+ACCESS VIOLATION ANALYSIS:
+	Instruction: mov rax, [rax+rbx*1]
+	Memory Operand: [base=rax, index=rbx, scale=1, disp=+0x0]
+	Base Register: rax = 0x0000000003941000
+	Index Register: rbx = 0x00007FF671120000
+	Computed Address: 0x00007FF674A61000
+CALL STACK ([P]robable / [S]tack scan):
+	[0][P] 0x7FF8C384C958 BruiserHandToHandSKSEPlugin.dll+003C958
+	[1][P] 0x7FF8C384ACE9 BruiserHandToHandSKSEPlugin.dll+003ACE9
+	[2][P] 0x7FF8C383413B BruiserHandToHandSKSEPlugin.dll+002413B
+	[3][P] 0x7FF8C3836240 BruiserHandToHandSKSEPlugin.dll+0026240
+	[4][P] 0x7FF8C388509E BruiserHandToHandSKSEPlugin.dll+007509E
+	[5][P] 0x7FF9AEF8DDA7                    KERNEL32.DLL+002DDA7
+REGISTERS:
+	RAX 0x3941000          (size_t) [60035072]
+	RCX 0xF53D10827AAF0000 (size_t) [uint: 17671298665461776384 int: -775445408247775232]
+	RDX 0x0                (size_t) [0]
+	RBX 0x7FF671120000     (void*)
+	[RSP+20 ] 0x7D90B            (size_t) [514315]
+	[RSP+28 ] 0x61C5B            (size_t) [400475]
+	[RSP+30 ] 0x7D90B            (size_t) [514315]

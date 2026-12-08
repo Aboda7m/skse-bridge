@@ -41,3 +41,7 @@ the call a 1.6.1170 plugin hooks at +0x282 is at +0x268 in 1.7.104; +0x282 is in
 - `idscan_test.cpp`: `src/idscan.cpp`: IDs from decoded instructions only (a `[rsp+0x204]` displacement is not ID
   132132), VariantIDs on the stack (AE entry only) and in read-only data (only when code loads them), and the
   SkyrimVM getter/caller vote. `idscan_test --scan <dll> <id>...` prints what a real DLL gives.
+- `placement_test.cpp`: `src/placement.cpp`: SKSE 2.3.1's compatibility check (the 2025-05-26 date rule only on 1.7,
+  StructsPost629, version lists, xseMinimum), the bridge's target per DLL, and which folder each kind of DLL belongs in
+  on 1.6.640, 1.6.1170, 1.7.99 and 1.7.104 (old CommonLib builds as InputManager and Bruiser, SlaveTatsNG's V5 flags,
+  1.7-only and 1.6.1170-only builds, commonlib-shared, SKSE-Bridge itself, pre-AE and non-plugin DLLs).

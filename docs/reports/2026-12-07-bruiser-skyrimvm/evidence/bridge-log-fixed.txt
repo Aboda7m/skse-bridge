@@ -1,0 +1,21 @@
+# SKSE-Bridge.log excerpt, 2026-12-07 13:22 session (fixed build). Lines as logged; unrelated lines removed.
+[2026-12-07 13:22:01.165] [t36308] ---- C:\Program Files (x86)\Steam\steamapps\common\Skyrim Special Edition\Data\SKSE\Plugins\Legacy\BruiserHandToHandSKSEPlugin.dll
+[2026-12-07 13:22:01.170] [t36308]   SKSEPlugin_Version: dataVersion=1 pluginVersion=1.1.0.0 name="BruiserHandToHandSKSEPlugin" author="vsky1"
+[2026-12-07 13:22:01.171] [t36308]     versionIndependence=0x1 (AddressLibrary=1 Signatures=0 StructsPost629=0) versionIndependenceEx=0x1 (NoStructUse=1 AddressLibraryV5=0) xseMinimum=0.0.0.0
+[2026-12-07 13:22:01.182] [t36308]   SkyrimVM: 1 reference(s) to the singleton ID (1 as a VariantID table); reads at +0x200: 1, +0x210: 0 -> layout 1.6 (code evidence) +0x3ACEE
+[2026-12-07 13:22:01.184] [t36308]   target: built for 1.6.1170.0, game 1.7.104.0 -> TRANSLATED (legacy CommonLibSSE-NG (reads its runtime from the exe): legacy_runtime)
+[2026-12-07 13:22:01.184] [t36308]   vm-shadow: ON
+[2026-12-07 13:22:01.187] [t36308] [shadow] SkyrimVM: 57 base subobject(s) in the game's layout (for game-code accesses through the shadow)
+[2026-12-07 13:22:01.188] [t36308] [shadow] EXPERIMENTAL shadow SkyrimVM ready: game layout 1.7, global 00007FF674A61000 (real global SkyrimSE.exe+0x21A36E0), shadow 00007FF674A62000 (+0x9000)
+[2026-12-07 13:22:01.225] [t36308]   shadow: ID 400475 (SkyrimVM) in this plugin's table -> shadow global
+[2026-12-07 13:22:01.286] [t36308] [shadow] BruiserHandToHandSKSEPlugin.dll uses the shadow(s) SkyrimVM with the 1.6 layout
+[2026-12-07 13:22:01.294] [t36308] [messaging] BruiserHandToHandSKSEPlugin.dll listens to "SKSE" (bridge registered with SKSE)
+[2026-12-07 13:22:01.855] [t36308] [messaging] delivering message type 0 from SKSE to BruiserHandToHandSKSEPlugin.dll
+[2026-12-07 13:22:01.879] [t36308] [messaging] delivering message type 1 from SKSE to BruiserHandToHandSKSEPlugin.dll
+[2026-12-07 13:22:04.010] [t36308] [messaging] delivering message type 6 from SKSE to BruiserHandToHandSKSEPlugin.dll
+[2026-12-07 13:22:07.090] [t17500] [messaging] delivering message type 8 from SKSE to BruiserHandToHandSKSEPlugin.dll
+[2026-12-07 13:22:07.968] [t17500] [shadow] summary (after kDataLoaded): 6 member access(es), 8 global read(s), 0 from game code, 0 unresolved
+[2026-12-07 13:22:07.969] [t17500] [shadow]   SkyrimVM PickPocketRedone-NG.dll +0x200 -> +0x210 read x6 (first at 00007FF8BE6F287E)
+[2026-12-07 13:22:53.378] [t33428] [shadow] BruiserHandToHandSKSEPlugin.dll reads SkyrimVM+0x200 (1.6 layout) -> real +0x210 at RIP 00007FF8DF27ACEE
+[2026-12-07 13:24:21.530] [t36308] [fault] first-chance exception 0xC0000005 at RTL-SUPPORT-NG.dll+0x144B95 (thread 36308)  <- inside a hosted plugin
+[2026-12-07 13:24:21.531] [t36308] [fault]   during process exit (DLL unload / static destructors): the game was already closing; this is the plugin's own shutdown code, not a gameplay crash

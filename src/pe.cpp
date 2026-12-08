@@ -254,6 +254,37 @@ namespace bridge
 		return r;
 	}
 
+	placement::Facts facts_of(const PeReport& r, std::wstring_view file)
+	{
+		placement::Facts f;
+		f.pe64 = r.ok && r.x64;
+		if (!f.pe64) {
+			return f;
+		}
+		for (const auto& e : r.exports) {
+			f.hasQuery |= e == "SKSEPlugin_Query";
+		}
+		f.hasLoad = r.hasLoad;
+		f.hasVersion = r.hasVersionData;
+		f.timeDateStamp = r.timeDateStamp;
+		char name[257]{};
+		if (r.hasVersionData) {
+			const auto& v = r.versionData;
+			std::memcpy(name, v.pluginName, 256);
+			f.dataVersion = v.dataVersion;
+			f.hasName = name[0] != 0;
+			f.versionIndependence = v.versionIndependence;
+			f.versionIndependenceEx = v.versionIndependenceEx;
+			std::memcpy(f.compatibleVersions, v.compatibleVersions, sizeof(f.compatibleVersions));
+			f.xseMinimum = v.xseMinimum;
+		}
+		f.isBridge = std::string_view(name) == "SKSE-Bridge" || iequals(file, L"SKSE-Bridge.dll");
+		f.lineage = r.lineage();
+		f.ngImports = r.imports_fn("GetFileVersionInfoW") && r.imports_fn("VerQueryValueW") && r.imports_fn("OpenFileMappingW");
+		f.iddbShared = r.strIddbShared;
+		return f;
+	}
+
 	void log_report(const PeReport& r)
 	{
 		if (!r.ok) {

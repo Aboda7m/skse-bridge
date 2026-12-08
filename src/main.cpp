@@ -169,6 +169,32 @@ namespace bridge
 			return c;
 		}
 
+		// Read once per session: the preload check and SKSEPlugin_Load share it.
+		const Config& config()
+		{
+			static const Config c = read_config();
+			return c;
+		}
+
+		bool g_placementChecked = false;
+
+		void check_placement(const Config& c, const SKSEInterface* skse, const char* phase)
+		{
+			if (g_placementChecked || !skse || skse->isEditor) {
+				return;
+			}
+			g_placementChecked = true;
+			PlacementCheck p;
+			p.ini = c.ini;
+			p.legacyDir = c.legacyDir;
+			exe_product_version(p.game);
+			p.legacyRuntime = c.spoof;
+			p.force = c.force;
+			p.skseVersion = skse->skseVersion;
+			p.phase = phase;
+			placement_check(p);
+		}
+
 		std::vector<std::wstring> list_plugins(const Config& c)
 		{
 			std::vector<std::wstring> out;
@@ -647,34 +673,11 @@ namespace bridge
 				logf("  [Targets] %s: \"%s\" is not a version or 'native'; ignored", narrow(file).c_str(), narrow(over).c_str());
 			}
 
-			const auto& vd = rep.versionData;
-			if (rep.hasVersionData && reads_own_v5_library(vd.versionIndependence, vd.versionIndependenceEx, pf.real.v)) {
-				// Built with a 1.7-aware CommonLib (it sets the bit SKSE 2.3 checks): it picks its own IDs and layouts for this
-				// game. Translated as 1.6.1170 it would pick the 1.6 ones (SlaveTatsNG 0.9.5: 1.6 IDs, 1.6 SkyrimVM layout).
-				p.why = "declares the 1.7 Address Library (AddressLibraryV5): reads its own IDs for this game, loaded natively. "
-				        "SKSE can also load it directly from Data\\SKSE\\Plugins";
-				return p;
-			}
-			const bool  independent = vd.versionIndependence & (PluginVersionData::kVersionIndependent_AddressLibraryPostAE | PluginVersionData::kVersionIndependent_Signatures);
-			if (rep.hasVersionData && !independent && vd.compatibleVersions[0]) {
-				for (const auto cv : vd.compatibleVersions) {
-					if (cv && Version::unpack(cv) == pf.real) {
-						p.why = "declares compatibility with this game version";
-						return p;
-					}
-				}
-				p.target = Version::unpack(vd.compatibleVersions[0]);
-				p.translate = translatable;
-				p.why = "declares compatibility with " + p.target.str('.');
-				return p;
-			}
-			if (translatable) {
-				p.target = c.spoof;
-				p.translate = !(c.spoof == pf.real);
-				p.why = "legacy CommonLibSSE-NG (reads its runtime from the exe): legacy_runtime";
-				return p;
-			}
-			p.why = std::string("lineage ") + rep.lineage() + ": loads its own Address Library for the running game";
+			// Everything else: the same rules SKSE-Bridge-Mover and the startup placement check use (placement.cpp).
+			const auto t = placement::target_for(facts_of(rep, file), pf.real.pack(), c.spoof.pack(), c.force);
+			p.target = Version::unpack(t.target);
+			p.translate = t.translate;
+			p.why = t.why;
 			return p;
 		}
 
@@ -1120,6 +1123,17 @@ extern "C"
 		0,
 	};
 
+	// SKSE 2.2.7+: runs before any plugin's SKSEPlugin_Load (and before the game's static initializers). Only the
+	// placement check happens here; returning false would make SKSE unload the bridge.
+	__declspec(dllexport) bool SKSEPlugin_Preload(const bridge::SKSEInterface* skse)
+	{
+		using namespace bridge;
+		log_open();
+		logf("SKSE-Bridge %s: preload", kHostVersion.str('.').c_str());
+		check_placement(config(), skse, "SKSEPlugin_Preload");
+		return true;
+	}
+
 	__declspec(dllexport) bool SKSEPlugin_Load(const bridge::SKSEInterface* skse)
 	{
 		using namespace bridge;
@@ -1144,7 +1158,9 @@ extern "C"
 			return false;
 		}
 
-		const Config c = read_config();
+		const Config& c = config();
+		// Normally done in SKSEPlugin_Preload; SKSE before 2.2.7 has no preload phase.
+		check_placement(c, skse, "SKSEPlugin_Load");
 #if SKB_TRACE
 		trace::init(c.ini);  // TEST-ONLY; compiled out of release builds
 		SKB_TRACE_DO(trace::emit("host", {}, trace::Fields().s("version", kHostVersion.str('.')).b("dry_run", c.dryRun).b("translate", c.translate)));

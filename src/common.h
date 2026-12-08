@@ -13,6 +13,8 @@
 #endif
 #include <windows.h>
 
+#include "placement.h"
+
 #include <algorithm>
 #include <cstdarg>
 #include <cstddef>
@@ -117,6 +119,20 @@ namespace bridge
 	// Committed read/write memory just above SkyrimSE.exe, so `address - exe base` fits the ID tables' offsets.
 	std::uint8_t* alloc_near_exe(std::size_t bytes);
 
+	// ---- placecheck.cpp : plugins in the wrong folder for the running game, checked at startup ----
+	struct PlacementCheck
+	{
+		std::wstring  ini;            // LegacyHost.ini ([Placement] check_on_startup)
+		std::wstring  legacyDir;      // with trailing backslash
+		Version       game{};
+		Version       legacyRuntime{};
+		bool          force{ false };
+		std::uint32_t skseVersion{ 0 };
+		const char*   phase{ "" };
+	};
+	// Returns when the game goes on. Ends the game process when the user chooses to fix the folders with the Mover.
+	void placement_check(const PlacementCheck& p);
+
 	// ---- pe.cpp : read-only inspection of a DLL file on disk ----
 	struct PeImport
 	{
@@ -152,6 +168,8 @@ namespace bridge
 	};
 
 	PeReport inspect_pe(const std::wstring& path);
+	// The facts placement.h decides on, from a report. `file` is the DLL's file name (SKSE-Bridge.dll is recognised).
+	placement::Facts facts_of(const PeReport& r, std::wstring_view file);
 	// IDs from `candidates` that the DLL file's code loads as a 32-bit immediate in the shapes CommonLib emits for an
 	// Address Library ID (mov r32, imm32 / mov dword [rsp+x], imm32). Static and approximate: an unrelated constant
 	// with the same value also matches (measured on a non-Skyrim DLL: about one chance match per MB of code).

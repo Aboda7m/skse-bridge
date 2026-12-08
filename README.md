@@ -39,6 +39,7 @@ installed.
    ```
    Data\SKSE\Plugins\SKSE-Bridge.dll
    Data\SKSE\Plugins\LegacyHost.ini
+   Data\SKSE\Plugins\SKSE-Bridge\SKSE-Bridge-Mover.exe
    ```
 4. Put the unmodified 1.6.1170 plugin DLLs you want to try in:
    ```
@@ -46,6 +47,9 @@ installed.
    ```
    Only the DLL moves. Leave the plugin's ini files and data folders where the mod installs them
    (`Data\SKSE\Plugins\...`); since 0.5.0 the hosted plugin is told it lives there.
+   Or let `SKSE-Bridge-Mover.exe` do it (run it from Explorer, not from MO2): it finds your Mod Organizer 2
+   instance, Vortex staging folder or game folder, reads every plugin DLL and ticks the ones in the wrong folder for
+   your game version. Every change can be undone.
 5. Launch the game and check whether the plugins work (see Troubleshooting).
 
 **Important:** only put plugins in `Legacy\` that you want SKSE-Bridge to host. Plugins that SKSE should
@@ -65,7 +69,7 @@ Tested on Skyrim 1.7.104 with SKSE 2.3.1.
 | BookNavigation | Loads and works (0.7.3) |
 | SlaveTatsNG 0.9.5 | Loaded natively since 0.8.6 (it is a 1.7 build; SKSE can also load it directly). Needs RaceMenu and JContainers |
 | SlaveTatsGUI-MCP 0.1.0 | Translated; uses the built-in 19275 -> 523540 remap and gets SlaveTatsNG's messages through the bridge. Tattoos apply in game (0.8.6) |
-| BruiserHandToHandSKSEPlugin 1.1.0 | Loads; XP from hand-to-hand needs the shadow VM (0.8.8 detects it). In-game test pending |
+| BruiserHandToHandSKSEPlugin 1.1.0 | Works (0.8.8): hand-to-hand XP and level-up through the shadow VM. Needs KID with its `_KID.ini` in `Data\KeywordItemDistributor\`. Details: `docs/reports/2026-12-07-bruiser-skyrimvm/` |
 
 Other plugins have not been tested. Results vary with each plugin's implementation.
 
@@ -100,6 +104,29 @@ own code.
   their own library for the running game, and their compiled-in structure layouts must match it.
 - **Newer plugins on an older game.** A plugin built for 1.7 on a 1.6 game, or for 1.6.1170 on 1.6.640, has the
   newer structure layouts compiled in. ID translation and the log help; the layouts still need a rebuild.
+
+## What's new in 0.8.9 (experimental)
+
+- **Startup check for plugins in the wrong folder.** Before any other plugin runs (`SKSEPlugin_Preload`, SKSE 2.2.7 and
+  later; at the start of `SKSEPlugin_Load` on older SKSE), SKSE-Bridge reads every DLL in `Data\SKSE\Plugins` and in
+  `Legacy` and decides, for the running game, where each one runs. Both directions and every supported game:
+  - in `Data\SKSE\Plugins` but needs the bridge: a 1.6.1170 build on 1.7 (SKSE disables it with "must be recompiled",
+    or, when it was built after 2025-05-26, loads it and it cannot read the 1.7 Address Library), a build that lists
+    only 1.7 on a 1.6 game, a 1.6.1170-only build on 1.6.640;
+  - in `Legacy` but SKSE loads it directly: a plugin that declares this game (AddressLibraryV5 on 1.7, or this
+    version in its list), or SKSE-Bridge itself.
+  The rules are SKSE 2.3.1's own compatibility check plus the bridge's load decision, in one place
+  (`src/placement.cpp`); the bridge's loader uses the same code. When something should move, one dialog lists it:
+  **Yes** closes the game and opens the Mover with those plugins ticked, **No** continues, **Cancel** stops asking about
+  those files. Every finding is also in SKSE-Bridge.log (`placement:` lines). `[Placement] check_on_startup=0` turns it
+  off.
+- **SKSE-Bridge Mover is now a compiled program** (`SKSE-Bridge-Mover.exe`, Win32, no PowerShell, no .NET). It replaces
+  the `.bat` Mover and does the same work: Mod Organizer 2 instances (found automatically, or by searching drives),
+  Vortex staging folders or the game folder; move to `Legacy` and back; undo. New: it reads the game version
+  (ModOrganizer.ini `gamePath`, the Steam install or the folder you pick, or choose it yourself) and gives the advice for
+  that version, with the same rules as the bridge. Started by the bridge, it waits for the game to close and finds the
+  mod manager from where SKSE-Bridge.dll really is. The bridge starts it through Explorer, so it does not run inside
+  Mod Organizer's virtual file system; if it ever does, it says so and changes nothing.
 
 ## What's new in 0.8.8 (experimental)
 
@@ -315,8 +342,8 @@ xmake f -m releasedbg
 xmake
 ```
 
-Requires MSVC and C++20. No external packages. Source is in `src/`. For developers there are two helpers in
-`tools/`:
+Requires MSVC and C++20. No external packages. Source is in `src/`; `xmake` builds `SKSE-Bridge.dll` and
+`SKSE-Bridge-Mover.exe` (`tools/mover/`). For developers there are two helpers in `tools/`:
 
 - `compare_address_library.py <old.bin> <new.bin> [ids.txt]` checks which IDs a plugin uses exist in the new library.
 - `check_plugin_source.py <plugin source dir>` flags code that depends on layouts that changed in 1.7.99.
