@@ -35,6 +35,7 @@ namespace bridge::placement
 		std::string lineage{ "unknown" };  // "A", "B", "commonlib-shared" or "unknown"
 		bool        ngImports{ false };     // GetFileVersionInfoW + VerQueryValueW + OpenFileMappingW
 		bool        iddbShared{ false };    // "COMMONLIB_IDDB_OFFSETS_" (commonlib-shared / libxse)
+		bool        newRel{ false };        // CommonLibSSE-NG REL/IDDB.h loader: reads the 1.7 (format 5) library itself
 	};
 
 	// SKSE's own compatibility check for this game (skse64 2.3.1 PluginManager::CheckPluginCompatibility; the

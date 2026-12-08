@@ -1031,16 +1031,17 @@ namespace
 		fill_list(false);
 		SetCursor(LoadCursorW(nullptr, IDC_ARROW));
 
-		std::size_t toL = 0, toP = 0, unsup = 0, inLeg = 0;
+		std::size_t toL = 0, toP = 0, unsup = 0, inLeg = 0, maybe = 0;
 		for (const auto& r : g.rows) {
 			inLeg += r.inLegacy;
-			toL += !r.inLegacy && r.res.advice == pl::Advice::toLegacy;
+			toL += !r.inLegacy && r.res.advice == pl::Advice::toLegacy && r.res.strong;
+			maybe += !r.inLegacy && r.res.advice == pl::Advice::toLegacy && !r.res.strong;
 			toP += r.inLegacy && r.res.advice == pl::Advice::toPlugins && r.res.strong;
 			unsup += r.res.advice == pl::Advice::unsupported;
 		}
 		const auto game = chosen_game();
 		log(L"Scanned " + std::to_wstring(sources.size()) + L" folder(s) for Skyrim " + (game ? widen(pl::ver_short(game)) : L"(version not picked)") +
-			L": " + std::to_wstring(toL) + L" plugin(s) should go to Legacy, " + std::to_wstring(toP) + L" in Legacy should go back, " +
+			L": " + std::to_wstring(toL + maybe) + L" plugin(s) should go to Legacy, " + std::to_wstring(toP) + L" in Legacy should go back, " +
 			std::to_wstring(unsup) + L" cannot run on this game, " + std::to_wstring(inLeg) + L" DLL(s) in Legacy folders, " +
 			std::to_wstring(ignored) + L" non-plugin DLL(s) ignored. legacy_runtime " + widen(pl::ver_short(g.legacyRuntime)) + L".");
 		if (!g.bridgeMod.empty()) {

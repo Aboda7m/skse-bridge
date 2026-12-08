@@ -44,6 +44,13 @@ namespace
 		f.ngImports = true;
 		return f;
 	}
+	// CommonLibSSE-NG with the REL/IDDB.h loader, no V5 bit (ActorValueGenerator 2026)
+	Facts new_ng(std::uint32_t ts)
+	{
+		Facts f = old_ng(ts);
+		f.newRel = true;
+		return f;
+	}
 	Facts v5()
 	{
 		Facts f = old_ng(k2026);
@@ -114,7 +121,15 @@ int main()
 	}
 
 	// ---- placement: game 1.7.104 ----
-	case_("InputManager (old NG 2026) in Plugins, 1.7.104", old_ng(k2026), k17104, false, Advice::toLegacy, true);
+	// SKSE loads it, and such 2026 builds run natively (CrashLogger 1.27, LexiconSKSE, ActorValueGenerator on 1.7.104)
+	// DynamicStealingBlockingSKSE: 2026, REL/Relocation.h, SKSE loads it, it stops the game ("failed to open address library file")
+	case_("DynamicStealingBlocking (old NG 2026) in Plugins, 1.7.104", old_ng(k2026), k17104, false, Advice::toLegacy, true);
+	// ActorValueGenerator: 2026, REL/IDDB.h, no V5 bit, runs on 1.7.104
+	case_("ActorValueGenerator (IDDB NG 2026) in Plugins, 1.7.104", new_ng(k2026), k17104, false, Advice::ok, false);
+	case_("ActorValueGenerator in Legacy, 1.7.104 (offered only)", new_ng(k2026), k17104, true, Advice::toPlugins, false);
+	case_("IDDB NG built 2024 (SKSE refuses) in Plugins, 1.7.104", new_ng(k2024), k17104, false, Advice::toLegacy, true);
+	case_("IDDB NG in Legacy, 1.6.1170 (works in either folder)", new_ng(k2026), k1170, true, Advice::toPlugins, false);
+	case_("DynamicStealingBlocking in Plugins, 1.6.1170", old_ng(k2026), k1170, false, Advice::ok, false);
 	case_("Bruiser (old NG 2024) in Plugins, 1.7.104", old_ng(k2024), k17104, false, Advice::toLegacy, true);
 	case_("InputManager in Legacy, 1.7.104", old_ng(k2026), k17104, true, Advice::ok, false);
 	case_("SlaveTatsNG (V5) in Legacy, 1.7.104", v5(), k17104, true, Advice::toPlugins, true);

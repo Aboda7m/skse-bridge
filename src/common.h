@@ -162,6 +162,9 @@ namespace bridge
 		bool                     strVersionSE{ false };   // "Plugins/version-"
 		bool                     strSkseRuntime{ false }; // "SKSE_RUNTIME"
 		bool                     strIddbShared{ false };  // "COMMONLIB_IDDB_OFFSETS_" (commonlib-shared / libxse)
+		// CommonLibSSE-NG with the REL/IDDB.h loader (REL::report_unsupported_format), which reads the 1.7 (format 5)
+		// Address Library. Older NG has the single REL/Relocation.h and cannot (DynamicStealingBlockingSKSE, Bruiser).
+		bool strNewRel{ false };
 
 		[[nodiscard]] bool        imports_fn(std::string_view fn) const;
 		[[nodiscard]] const char* lineage() const;  // "A", "B" or "unknown"

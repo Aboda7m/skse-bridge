@@ -167,11 +167,14 @@ namespace bridge::placement
 		const SkseCheck s = skse_check(f, game, skseVersion);
 		r.target = target_for(f, game, legacyRuntime, force);
 		r.skseLoads = s.loads;
-		const bool oldNg = (f.lineage == "A" || f.lineage == "B") && f.ngImports && !f.iddbShared && !(f.versionIndependenceEx & kV5);
-		// An old CommonLibSSE-NG build reads the game's version from the exe and then cannot read the 1.7 Address Library
-		// (format 5); on 1.6.x it finds that version's library itself.
 		const bool declaresGame = (game17(game) && (f.versionIndependence & kAddressLibrary) && (f.versionIndependenceEx & kV5)) ||
 		                          (!independent(f) && lists(f, game));
+		// Which CommonLibSSE-NG reads the 1.7 (format 5) Address Library: the V5 bit says so, and the REL/IDDB.h loader does
+		// it without the bit (ActorValueGenerator, 2026, runs on 1.7.104). The older single REL/Relocation.h loader stops
+		// with "failed to open address library file" (DynamicStealingBlockingSKSE, 2026, which SKSE does load; Bruiser 2024).
+		const bool ngLoader = (f.lineage == "A" || f.lineage == "B") && f.ngImports && !f.iddbShared;
+		const bool reads17 = ((f.versionIndependence & kAddressLibrary) && (f.versionIndependenceEx & kV5)) || f.newRel;
+		const bool oldNg = ngLoader && !reads17;
 		r.nativeOk = s.loads && !(game17(game) && oldNg && !declaresGame);
 		const bool bridgeCan = r.target.translate && f.hasLoad;
 		const std::string built = ver_short(r.target.target), here = ver_short(game);
@@ -183,12 +186,14 @@ namespace bridge::placement
 			} else if (bridgeCan) {
 				r.advice = Advice::toLegacy;
 				r.strong = true;
-				r.text = s.loads ? "Old CommonLib build for " + built + ": SKSE loads it, but on " + here +
-				                       " it cannot read the Address Library. Move it to Legacy so SKSE-Bridge runs it"
+				r.text = s.loads ? "SKSE loads it, but its CommonLib (REL/Relocation.h, no V5 flag) cannot open the 1.7 Address Library: "
+				                   "on " + here + " it stops the game (\"failed to open address library file\"). Built for " + built +
+				                       ": SKSE-Bridge runs it from Legacy"
 				                 : "SKSE disables it (" + s.reason + "). Built for " + built + ": SKSE-Bridge can run it from Legacy";
 			} else {
 				r.advice = Advice::unsupported;
-				r.text = "SKSE " + std::string(s.loads ? "loads it, but it cannot work on " + here : "disables it (" + s.reason + ")") +
+				r.text = (s.loads ? std::string("SKSE loads it, but its CommonLib cannot open the 1.7 Address Library")
+				                  : "SKSE disables it (" + s.reason + ")") +
 				         ". SKSE-Bridge would not translate it either (" + r.target.why + ")";
 			}
 			return r;
@@ -197,6 +202,12 @@ namespace bridge::placement
 		if (!f.hasLoad) {
 			r.advice = Advice::unsupported;
 			r.text = "No SKSEPlugin_Load: nothing for SKSE-Bridge to run";
+		} else if (game17(game) && s.loads && ngLoader && reads17 && !declaresGame && bridgeCan) {
+			// Reading the 1.7 library is not the same as having the 1.7 structure layouts (a plugin built for 1.6.1170 with this
+			// loader still reads SkyrimVM at the 1.6 offset; in Legacy the shadow VM covers that). Offered, never preselected.
+			r.advice = Advice::toPlugins;
+			r.text = "Its CommonLib can read the 1.7 Address Library (REL/IDDB.h), so SKSE may also run it directly on " + here +
+			         ". It works from Legacy (translated as " + built + "); move it only if the author says it supports " + here;
 		} else if (bridgeCan) {
 			r.advice = Advice::ok;
 			r.text = "Built for " + built + ": SKSE-Bridge translates it for " + here;
@@ -207,8 +218,7 @@ namespace bridge::placement
 			                      : "SKSE can also load it directly on " + here + "; it works from either folder";
 		} else {
 			r.advice = Advice::ok;
-			r.text = "SKSE-Bridge loads it without translation (" + r.target.why + "); " +
-			         (s.loads ? "loaded by SKSE directly it would not work on " + here : "SKSE alone would not load it (" + s.reason + ")");
+			r.text = "SKSE-Bridge loads it without translation (" + r.target.why + "); SKSE alone would not load it (" + s.reason + ")";
 		}
 		return r;
 	}

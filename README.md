@@ -110,9 +110,12 @@ own code.
 - **Startup check for plugins in the wrong folder.** Before any other plugin runs (`SKSEPlugin_Preload`, SKSE 2.2.7 and
   later; at the start of `SKSEPlugin_Load` on older SKSE), SKSE-Bridge reads every DLL in `Data\SKSE\Plugins` and in
   `Legacy` and decides, for the running game, where each one runs. Both directions and every supported game:
-  - in `Data\SKSE\Plugins` but needs the bridge: a 1.6.1170 build on 1.7 (SKSE disables it with "must be recompiled",
-    or, when it was built after 2025-05-26, loads it and it cannot read the 1.7 Address Library), a build that lists
-    only 1.7 on a 1.6 game, a 1.6.1170-only build on 1.6.640;
+  - in `Data\SKSE\Plugins` but needs the bridge: SKSE refuses it and SKSE-Bridge can translate it. A 1.6.1170 build on
+    1.7 that SKSE disables with "must be recompiled", a build that lists only 1.7 on a 1.6 game, a 1.6.1170-only build
+    on 1.6.640, and, on 1.7, a plugin SKSE does load but whose CommonLibSSE-NG cannot open the 1.7 Address Library: the
+    older single `REL/Relocation.h` loader without the V5 flag (DynamicStealingBlockingSKSE stops the game with "failed to
+    open address library file"). The newer `REL/IDDB.h` loader reads it without the flag (ActorValueGenerator runs). The
+    build date is not used for this; it only predicts SKSE's own "must be recompiled" refusal;
   - in `Legacy` but SKSE loads it directly: a plugin that declares this game (AddressLibraryV5 on 1.7, or this
     version in its list), or SKSE-Bridge itself.
   The rules are SKSE 2.3.1's own compatibility check plus the bridge's load decision, in one place
