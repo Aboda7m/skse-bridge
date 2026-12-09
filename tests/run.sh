@@ -27,3 +27,6 @@ ${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -o "$here/build/placement_test"
 "$here/build/placement_test"
 ${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -o "$here/build/mover_test" "$here/mover_test.cpp" "$here/../tools/mover/mo2.cpp" "$here/../tools/mover/vfs.cpp"
 "$here/build/mover_test"
+# Address Library loader probe on the real plugin DLLs in example-sources/ (skipped when they are not on this machine).
+${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -o "$here/build/alprobe_test" "$here/alprobe_test.cpp" "$here/../src/alprobe.cpp" "$here/../src/idscan.cpp" "$here/../src/insnlen.cpp"
+"$here/build/alprobe_test" "$here/.."

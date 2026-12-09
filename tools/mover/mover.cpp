@@ -7,6 +7,8 @@
 #include "mo2.h"
 #include "vfs.h"
 #include "ui.h"
+#include "../../src/alprobe.h"
+#include "../../src/idscan.h"
 
 #include <commctrl.h>
 #include <shlobj.h>
@@ -369,6 +371,7 @@ namespace
 		std::string  sha256;
 		pl::Facts    facts;
 		pl::Result   res;
+		alprobe::Result probe;           // the plugin's Address Library loader, read from its code
 		int          copy{ -1 };          // index in g.state.copies
 		bool         exposed{ false };    // this is the copy the game uses for its path
 		bool         ambiguous{ false };  // which copy is used cannot be told
@@ -816,9 +819,48 @@ namespace
 	}
 
 	// ---------------------------------------------------------------- list and classification
+	// Code analysis of the plugin's Address Library loader (src/alprobe.cpp) settles what the shared placement rules
+	// leave open on 1.7: whether a plugin that SKSE loads can read the 1.7 (format 5) library. Only applied where SKSE
+	// itself loads the plugin; SKSE's own refusals are already certain. The bridge DLL's startup check does not run
+	// this (it stays with SKSE's verdict).
+	void refine(Row& r, std::uint32_t game)
+	{
+		using V = alprobe::Verdict;
+		const auto& p = r.probe;
+		if (game < pl::pack(1, 7, 0) || !r.res.skseLoads || (p.verdict != V::readsV5 && p.verdict != V::noV5)) {
+			return;
+		}
+		const std::string here = pl::ver_short(game);
+		const std::string as = r.res.target.target ? " as a " + pl::ver_short(r.res.target.target) + " plugin" : std::string();
+		if (!r.inLegacy && r.res.advice == pl::Advice::toLegacy && !r.res.strong) {
+			if (p.verdict == V::noV5) {
+				r.res.strong = true;
+				r.res.text = "SKSE loads it, but its Address Library loader cannot read the " + here +
+				             " library (code analysis: it never accepts format 5, the 1.7 format), so it stops the game with an Address "
+				             "Library error. SKSE-Bridge can run it from Legacy" + as;
+			} else {
+				r.res.advice = pl::Advice::ok;
+				r.res.text = "SKSE loads it directly for " + here + ", and its Address Library loader reads the 1.7 library (code analysis: "
+				             "it accepts format 5)";
+			}
+		} else if (!r.inLegacy && r.res.advice == pl::Advice::ok && p.verdict == V::noV5) {
+			r.res.text += ". Note: code analysis finds no format 5 support in its Address Library loader; if the game stops with an "
+			              "Address Library error, this plugin is the cause";
+		} else if (r.inLegacy && r.res.advice == pl::Advice::toPlugins && !r.res.strong && p.verdict == V::noV5) {
+			r.res.advice = pl::Advice::ok;
+			r.res.text = "SKSE-Bridge runs it on " + here + as + ". It cannot read the 1.7 library itself (code analysis: no format 5), so "
+			             "it stays in Legacy";
+		} else if (r.inLegacy && r.res.advice == pl::Advice::ok && p.verdict == V::readsV5 && r.res.target.translate) {
+			r.res.advice = pl::Advice::toPlugins;  // offered, never ticked
+			r.res.text = "SKSE-Bridge runs it on " + here + as + ". Its loader reads the 1.7 library itself (code analysis: format 5), "
+			             "so SKSE may also run it directly; move it only if the author says it supports " + here;
+		}
+	}
+
 	void classify(Row& r, std::uint32_t game)
 	{
 		r.res = pl::place(r.facts, game ? game : pl::pack(1, 7, 104), g.legacyRuntime, r.inLegacy, g.force, g.skse);
+		refine(r, game ? game : pl::pack(1, 7, 104));
 		if (!game) {
 			r.res.text = "(game version not picked, 1.7.104 assumed) " + r.res.text;
 		}
@@ -1040,6 +1082,21 @@ namespace
 			line(L"  Listed by SKSE-Bridge when the game started.");
 		}
 
+		head(L"ADDRESS LIBRARY LOADER (CODE ANALYSIS)");
+		{
+			std::wstring fm;
+			for (const int v : r.probe.formats) {
+				fm += (fm.empty() ? L"" : L", ") + std::to_wstring(v);
+			}
+			line(L"  " + widen(alprobe::verdict_name(r.probe.verdict)) + L": " + widen(r.probe.why) + L".");
+			if (r.probe.checkRva) {
+				wchar_t b2[96];
+				swprintf(b2, std::size(b2), L"  Format check at RVA 0x%X; values it compares with: %ls", r.probe.checkRva, fm.empty() ? L"none" : fm.c_str());
+				line(b2);
+			}
+			line(L"  The 1.7 library is format 5; 1.6 used format 2. A loader that never accepts 5 cannot run on 1.7 by itself.");
+		}
+
 		head(L"CHANGE");
 		if (r.canMove) {
 			const std::wstring to = r.inLegacy ? L"back to SKSE\\Plugins (SKSE loads it)" : L"to Legacy (SKSE-Bridge runs it)";
@@ -1070,8 +1127,9 @@ namespace
 			 L"; markers: " + (f.newRel ? L"REL/IDDB.h " : L"") + (f.oldRel ? L"REL/Relocation.h" : L"") +
 			 (!f.newRel && !f.oldRel ? L"none" : L""));
 		std::wstring listed;
+		std::set<std::uint32_t> seenV;
 		for (const auto v : f.compatibleVersions) {
-			if (v) {
+			if (v && v != pl::pack(1, 0, 0) && seenV.insert(v).second) {  // 1.0.0 = an empty slot some builds fill
 				listed += (listed.empty() ? L"" : L", ") + widen(pl::ver_short(v));
 			}
 		}
@@ -1724,6 +1782,14 @@ namespace
 			r.sha256 = rep.sha256;
 			r.facts = facts_of(rep, file);
 			r.built = build_date(rep.timeDateStamp);
+			{
+				std::vector<std::uint8_t> bytes;
+				std::string               err;
+				idscan::Image             img;
+				if (read_file(r.path, bytes, err) && idscan::parse(bytes, img)) {
+					r.probe = alprobe::probe(img);
+				}
+			}
 			classify(r, game);
 			if (!r.inLegacy && (r.res.advice == pl::Advice::none || r.facts.isBridge)) {
 				continue;  // not an SKSE plugin, or SKSE-Bridge itself where it belongs
@@ -1834,6 +1900,25 @@ namespace
 			L" plugin DLL copies, " + std::to_wstring(overridden) + L" of them not used by the game (overridden, disabled or unknown). Used: " +
 			std::to_wstring(toL) + L" should go to Legacy, " + std::to_wstring(toP) + L" in Legacy should go back, " + std::to_wstring(maybe) +
 			L" unclear (listed, not ticked), " + std::to_wstring(unsup) + L" cannot run on this game.");
+		{
+			std::size_t reads = 0, cannot = 0, other = 0;
+			for (const auto& r : g.rows) {
+				if (!r.exposed) {
+					continue;
+				}
+				reads += r.probe.verdict == alprobe::Verdict::readsV5;
+				cannot += r.probe.verdict == alprobe::Verdict::noV5;
+				other += r.probe.verdict == alprobe::Verdict::inconclusive;
+			}
+			log(L"Code analysis of the Address Library loaders (plugins in use): " + std::to_wstring(reads) + L" read the 1.7 library (format 5), " +
+				std::to_wstring(cannot) + L" cannot, " + std::to_wstring(other) + L" have a loader that could not be analysed; the rest have no "
+				L"CommonLib loader.");
+			for (const auto& r : g.rows) {
+				if (r.exposed && r.probe.verdict == alprobe::Verdict::noV5) {
+					log(L"  no format 5: " + r.file + L" (" + r.mod + L")");
+				}
+			}
+		}
 		const auto twice = vfs::loaded_twice(g.state);
 		for (const auto& t : twice) {
 			log(L"WARNING: " + t + L" is used from both SKSE\\Plugins and Legacy: SKSE and SKSE-Bridge both load it.");
@@ -2148,13 +2233,10 @@ namespace
 		d.collapseLabel = L"Hide the file list";
 		d.footer = L"If any move fails, the files already moved are moved back. Afterwards, Undo reverses the whole change.";
 		d.footerIcon = ui::Icon::info;
-		d.buttons = { { IDB_MOVE, L"Move " + plural(p.moves.size(), L"file", L"files") } };
+		// With warnings: Cancel is the default and the button says so (no tick box: it could not be ticked on Windows).
+		d.buttons = { { IDB_MOVE, (warns.empty() ? L"Move " : L"Move anyway: ") + plural(p.moves.size(), L"file", L"files") } };
 		d.cancel = true;
 		d.defaultId = warns.empty() ? IDB_MOVE : IDCANCEL;
-		if (!warns.empty()) {
-			d.verification = L"I have read the warnings";
-			d.requireVerification = true;
-		}
 		if (dialog(d) != IDB_MOVE) {
 			log(L"Cancelled: nothing was moved.");
 			return;
