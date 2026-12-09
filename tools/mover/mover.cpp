@@ -6,12 +6,16 @@
 #include "../../src/common.h"
 #include "mo2.h"
 #include "vfs.h"
+#include "ui.h"
 
 #include <commctrl.h>
 #include <shlobj.h>
 #include <shellapi.h>
 #include <shobjidl.h>
 #include <tlhelp32.h>
+#include <uxtheme.h>
+
+#include <algorithm>
 
 #include <map>
 #include <set>
@@ -20,6 +24,7 @@ using namespace bridge;
 namespace pl = bridge::placement;
 namespace vfs = mover::vfs;
 namespace mo2 = mover::mo2;
+namespace ui = mover::ui;
 
 namespace bridge
 {
@@ -44,7 +49,7 @@ namespace
 		IDC_GAME,
 		IDC_HINT,
 		IDC_LIST,
-		IDC_SHOWALL,
+		IDC_SHOW,
 		IDC_TICK,
 		IDC_UNTICK,
 		IDC_UNDO,
@@ -54,7 +59,27 @@ namespace
 		IDC_LBL_MGR,
 		IDC_LBL_DET,
 		IDC_LBL_GAME,
+		IDC_LBL_PATH,
+		IDC_TITLE,
+		IDC_SUBTITLE,
+		IDC_BANNER,
+		IDC_SUMMARY,
+		IDC_FILTER,
+		IDC_LBL_SHOW,
+		IDC_DET_TITLE,
+		IDC_DET_BADGE,
+		IDC_DET_TEXT,
+		IDC_SELINFO,
+		IDC_UNDOINFO,
+		IDC_LOG_LBL,
+		IDC_LOG_TOGGLE,
+		IDM_OPEN_FOLDER = 400,
+		IDM_COPY_PATH,
+		IDM_TOGGLE_TICK,
+		IDB_MOVE = 600,  // task dialog buttons
+		IDB_UNDO,
 		IDT_WAIT = 1,
+		IDT_FILTER = 2,
 	};
 
 	std::wstring trim(std::wstring s)
@@ -351,6 +376,7 @@ namespace
 		std::wstring used;                // "yes", "no: overridden by X", "no: mod disabled", "unknown"
 		bool         canMove{ false };
 		bool         flagged{ false };  // listed by SKSE-Bridge at game start
+		bool         ticked{ false };   // ticked for Apply (kept while the list is filtered)
 	};
 
 	struct Instance
@@ -383,7 +409,6 @@ namespace
 	{
 		HINSTANCE inst{};
 		HWND      wnd{};
-		HFONT     font{};
 		int       dpi{ 96 };
 		std::map<int, HWND> c;
 		Mode      mode{ Mode::mo2 };
@@ -409,6 +434,28 @@ namespace
 		HANDLE                  waitProc{};
 		std::wstring            undoFile;
 		bool                    filling{ false };
+		// look and layout
+		ui::Theme theme;
+		ui::Fonts fonts;
+		HBRUSH    brWindow{}, brBand{}, brBadge{};
+		HWND      tip{};
+		int       bandBottom{ 0 };  // where the light setup band ends
+		RECT      detailsCard{};    // border around the details pane
+		RECT      actionBar{};      // separator above Apply / Undo
+		struct
+		{
+			bool         on{ false };
+			ui::Tone     tone{ ui::Tone::neutral };
+			ui::Icon     icon{ ui::Icon::info };
+			std::wstring text;
+		} banner;
+		std::wstring scanError;  // the last scan failed: shown in the banner
+		std::wstring doneNote;   // result of the last Apply / Undo, shown until the next scan from the Scan button
+		bool         logShown{ true };
+		int          sortCol{ -1 };  // -1: natural order (plugin, used copy first, source)
+		bool         sortAsc{ true };
+		int          selRow{ -1 };  // index in rows of the row shown in the details pane
+		std::wstring selPath;       // keeps the selection across refills and scans
 	} g;
 
 	int S(int v) { return MulDiv(v, g.dpi, 96); }
@@ -424,13 +471,53 @@ namespace
 	}
 	void status(const std::wstring& s)
 	{
-		SetWindowTextW(C(IDC_STATUS), s.c_str());
+		SendMessageW(C(IDC_STATUS), SB_SETTEXTW, 0, reinterpret_cast<LPARAM>(s.c_str()));
 		UpdateWindow(C(IDC_STATUS));
 	}
-	int ask(const std::wstring& text, const wchar_t* title, UINT flags = MB_YESNO | MB_ICONQUESTION)
+
+	const wchar_t* const kAppTitle = L"SKSE-Bridge Mover";
+
+	// "\n• a\n• b", at most `max` lines; the rest is counted (everything is also in the activity log)
+	std::wstring bullets(const std::vector<std::wstring>& v, std::size_t max = 12)
 	{
-		return MessageBoxW(g.wnd, text.c_str(), title, flags);
+		std::wstring s;
+		for (std::size_t i = 0; i < v.size() && i < max; ++i) {
+			s += L"\n• " + v[i];
+		}
+		if (v.size() > max) {
+			s += L"\n… and " + std::to_wstring(v.size() - max) + L" more (all are in the activity log)";
+		}
+		return s;
 	}
+
+	int dialog(ui::Dialog d)
+	{
+		if (d.title.empty()) {
+			d.title = kAppTitle;
+		}
+		return ui::show(g.wnd, d);
+	}
+
+	void notify(ui::Icon icon, const std::wstring& instruction, const std::wstring& content, const std::wstring& expanded = {})
+	{
+		ui::Dialog d;
+		d.icon = icon;
+		d.instruction = instruction;
+		d.content = content;
+		d.expanded = expanded;
+		d.expandLabel = L"Show details";
+		d.collapseLabel = L"Hide details";
+		d.ok = true;
+		dialog(d);
+	}
+
+	std::wstring plural(std::size_t n, const wchar_t* one, const wchar_t* many) { return std::to_wstring(n) + L" " + (n == 1 ? one : many); }
+	std::wstring pretty_time(std::wstring t)
+	{
+		std::replace(t.begin(), t.end(), L'T', L' ');
+		return t;
+	}
+
 	std::wstring text_of(int id)
 	{
 		const HWND   h = C(id);
@@ -740,29 +827,109 @@ namespace
 		r.canMove = r.exposed && !r.ambiguous && g.setupProblems.empty() && (r.inLegacy || r.res.advice == pl::Advice::toLegacy);
 	}
 
-	bool visible(const Row& r)
+	void layout();
+
+	// A move the placement rules ask for (strong advice, or listed by SKSE-Bridge at game start).
+	bool advised(const Row& r)
 	{
-		const bool all = SendMessageW(C(IDC_SHOWALL), BM_GETCHECK, 0, 0) == BST_CHECKED;
-		if (!r.exposed) {
-			return all;  // overridden, disabled or unknown copies: only on request
-		}
-		if (r.inLegacy || r.twice || r.flagged) {
-			return true;
-		}
-		return r.res.advice == pl::Advice::toLegacy || r.res.advice == pl::Advice::unsupported || (all && r.res.advice != pl::Advice::none);
+		return r.flagged || (r.res.strong && (r.res.advice == pl::Advice::toLegacy || r.res.advice == pl::Advice::toPlugins));
 	}
 
-	bool suggested(const Row& r)
+	// Ticked after a scan: only what is advised and can be moved safely.
+	bool suggested(const Row& r) { return r.canMove && advised(r); }
+
+	// List sections, in display order. Presentation only: the advice itself comes from pl::place().
+	enum class Cat
 	{
-		return r.canMove && (r.flagged || (r.res.strong && (r.res.advice == pl::Advice::toLegacy || r.res.advice == pl::Advice::toPlugins)));
+		suggested,  // advised and movable: ticked after a scan
+		blocked,    // advised, but this copy cannot be moved here (ambiguous copy or a setup problem)
+		problem,    // loaded twice, or cannot run on this game
+		unclear,    // offered, never ticked (weak to-Legacy)
+		optional,   // works from either folder (weak to-Plugins)
+		legacy,     // run by SKSE-Bridge from Legacy
+		ok,         // loaded directly by SKSE
+		unused,     // not the copy the game uses
+		count
+	};
+
+	Cat category(const Row& r)
+	{
+		if (!r.exposed) {
+			return Cat::unused;
+		}
+		if (r.twice) {
+			return Cat::problem;
+		}
+		if (advised(r)) {
+			return r.canMove ? Cat::suggested : Cat::blocked;
+		}
+		switch (r.res.advice) {
+		case pl::Advice::unsupported: return Cat::problem;
+		case pl::Advice::toLegacy: return Cat::unclear;
+		case pl::Advice::toPlugins: return Cat::optional;
+		default: return r.inLegacy ? Cat::legacy : Cat::ok;
+		}
 	}
+
+	struct CatInfo
+	{
+		const wchar_t* badge;
+		const wchar_t* group;
+		ui::Tone       tone;
+	};
+	CatInfo cat_info(Cat c)
+	{
+		switch (c) {
+		case Cat::suggested: return { L"Suggested", L"Suggested changes — ticked for you", ui::Tone::accent };
+		case Cat::blocked: return { L"Blocked", L"Blocked — a change is advised, but this copy cannot be moved safely here", ui::Tone::blocked };
+		case Cat::problem: return { L"Problem", L"Problems — loaded twice, or cannot run on this game", ui::Tone::error };
+		case Cat::unclear: return { L"Unclear", L"Unclear — not ticked: move only if the game stops with an Address Library error", ui::Tone::warn };
+		case Cat::optional: return { L"Optional", L"Optional — works from either folder", ui::Tone::neutral };
+		case Cat::legacy: return { L"Via SKSE-Bridge", L"Run by SKSE-Bridge from Legacy", ui::Tone::legacy };
+		case Cat::ok: return { L"OK", L"Loaded directly by SKSE", ui::Tone::ok };
+		default: return { L"Not used", L"Not used by the game — overridden, disabled or unknown copies", ui::Tone::muted };
+		}
+	}
+
+	std::wstring badge_text(const Row& r)
+	{
+		const Cat c = category(r);
+		if (c == Cat::problem) {
+			return r.twice ? L"Loaded twice" : L"Cannot run";
+		}
+		if (r.exposed && r.res.advice == pl::Advice::none) {
+			return L"Not a plugin";
+		}
+		return cat_info(c).badge;
+	}
+
+	std::wstring used_text(const Row& r)
+	{
+		static const std::wstring over = L"no: overridden by ";
+		if (r.exposed) {
+			return L"● In use";
+		}
+		if (r.used.rfind(over, 0) == 0) {
+			return L"Overridden by " + r.used.substr(over.size());
+		}
+		if (r.used == L"no: mod disabled") {
+			return L"Mod disabled";
+		}
+		if (r.used == L"unknown") {
+			return L"Unknown — cannot tell";
+		}
+		return L"Not used";
+	}
+
+	std::wstring folder_text(bool inLegacy) { return inLegacy ? L"Legacy" : L"SKSE\\Plugins"; }
 
 	std::wstring change_text(const Row& r)
 	{
-		if (!r.canMove) {
-			return L"";
+		const std::wstring dir = r.inLegacy ? L"→ SKSE\\Plugins" : L"→ Legacy";
+		if (r.canMove) {
+			return dir;
 		}
-		return r.inLegacy ? L"→ Plugins" : L"→ Legacy";
+		return r.exposed && advised(r) ? dir + L" (blocked)" : L"";
 	}
 
 	std::wstring status_text(const Row& r)
@@ -780,61 +947,378 @@ namespace
 		return s;
 	}
 
-	void update_buttons()
+	// Why a row has no tick box (empty when it can move).
+	std::wstring move_block_reason(const Row& r)
 	{
-		int        checked = 0;
-		const HWND lv = C(IDC_LIST);
-		for (int i = 0, n = ListView_GetItemCount(lv); i < n; ++i) {
-			checked += ListView_GetCheckState(lv, i) ? 1 : 0;
+		if (r.canMove) {
+			return L"";
 		}
-		const bool waiting = g.waitProc != nullptr;
-		EnableWindow(C(IDC_APPLY), checked > 0 && !g.underUsvfs && !waiting && g.setupProblems.empty());
-		std::wstring label = checked ? L"Apply " + std::to_wstring(checked) + L" change(s)" : L"Apply ticked changes";
-		SetWindowTextW(C(IDC_APPLY), label.c_str());
+		if (!r.exposed) {
+			return r.ambiguous ? L"it cannot be told which copy the game uses (a mod folder the profile does not list, or copies the mod "
+			                     L"manager may deploy differently)."
+			                   : L"this is not the copy the game uses; only the copy in use is ever moved (the others move along with it).";
+		}
+		if (!g.setupProblems.empty()) {
+			return L"moves are disabled for this setup: " + g.setupProblems.front();
+		}
+		if (!r.inLegacy && r.res.advice != pl::Advice::toLegacy) {
+			return L"no move to Legacy is advised for it, so none is offered.";
+		}
+		return L"";
 	}
 
-	void fill_list(bool keepChecks)
+	// Show: 0 = needs attention (the old default list), 1 = every plugin the game uses, 2 = every copy (the old "also list
+	// fine and unused copies").
+	int show_level()
 	{
-		const HWND             lv = C(IDC_LIST);
-		std::set<std::wstring> wasChecked;
-		if (keepChecks) {
-			for (int i = 0, n = ListView_GetItemCount(lv); i < n; ++i) {
-				LVITEMW it{};
-				it.mask = LVIF_PARAM;
-				it.iItem = i;
-				ListView_GetItem(lv, &it);
-				if (ListView_GetCheckState(lv, i)) {
-					wasChecked.insert(lower(g.rows[static_cast<std::size_t>(it.lParam)].path));
-				}
+		const auto i = static_cast<int>(SendMessageW(C(IDC_SHOW), CB_GETCURSEL, 0, 0));
+		return i < 0 ? 0 : i;
+	}
+
+	bool visible(const Row& r)
+	{
+		const int lvl = show_level();
+		bool      v;
+		if (!r.exposed) {
+			v = lvl >= 2;  // overridden, disabled or unknown copies: only on request
+		} else if (r.inLegacy || r.twice || r.flagged) {
+			v = true;
+		} else {
+			v = r.res.advice == pl::Advice::toLegacy || r.res.advice == pl::Advice::unsupported || (lvl >= 1 && r.res.advice != pl::Advice::none);
+		}
+		if (!v) {
+			return false;
+		}
+		const std::wstring q = lower(trim(text_of(IDC_FILTER)));
+		return q.empty() || lower(r.file).find(q) != std::wstring::npos || lower(r.mod).find(q) != std::wstring::npos;
+	}
+
+	std::wstring mode_label(Mode m) { return m == Mode::mo2 ? L"Mod Organizer 2" : m == Mode::vortex ? L"Vortex" : L"Game folder"; }
+
+	std::wstring details_text(const Row& r)
+	{
+		std::wstring s;
+		auto         line = [&](const std::wstring& t) { s += t + L"\r\n"; };
+		auto         head = [&](const std::wstring& t) {
+            if (!s.empty()) {
+                s += L"\r\n";
+            }
+            line(t);
+		};
+		const auto game = chosen_game();
+
+		head(L"WHICH COPY THE GAME USES");
+		const std::wstring key = lower(r.file);
+		for (std::size_t i = 0; i < g.state.copies.size(); ++i) {
+			const auto&  c = g.state.copies[i];
+			std::wstring f;
+			bool         lg = false;
+			if (!vfs::split_rel(c.rel, f, lg) || lower(f) != key) {
+				continue;
+			}
+			const auto   ex = vfs::exposed(g.state, c.rel);
+			const bool   used = !ex.ambiguous && ex.winner == static_cast<int>(i);
+			std::wstring why = used                                ? L"USED BY THE GAME"
+			                   : ex.ambiguous                      ? L"unknown which copy is used"
+			                   : c.status == vfs::Status::disabled ? L"mod disabled"
+			                   : ex.winner >= 0 ? L"overridden by " + g.state.sources[g.state.copies[static_cast<std::size_t>(ex.winner)].source].name
+			                                    : L"not used";
+			line(std::wstring(used ? L"  ✔ " : L"      ") + folder_text(lg) + L"  —  " + g.state.sources[c.source].name + L"  —  " + why +
+				 (static_cast<int>(i) == r.copy ? L"   ◀ this row" : L""));
+		}
+		if (r.twice) {
+			line(L"  ⚠ Used from both SKSE\\Plugins and Legacy: SKSE and SKSE-Bridge both load it.");
+		}
+
+		head(L"ASSESSMENT FOR SKYRIM " + (game ? widen(pl::ver_short(game)) : std::wstring(L"1.7.104 (ASSUMED: NO VERSION PICKED)")));
+		line(L"  " + widen(r.res.text));
+		line(std::wstring(L"  SKSE loads it directly: ") + (r.res.skseLoads ? L"yes" : L"no"));
+		if (!r.res.target.why.empty()) {
+			line(L"  SKSE-Bridge: " + widen(r.res.target.why));
+		}
+		if (r.flagged) {
+			line(L"  Listed by SKSE-Bridge when the game started.");
+		}
+
+		head(L"CHANGE");
+		if (r.canMove) {
+			const std::wstring to = r.inLegacy ? L"back to SKSE\\Plugins (SKSE loads it)" : L"to Legacy (SKSE-Bridge runs it)";
+			line(r.ticked ? L"  Ticked: Apply moves it " + to + L"."
+			              : L"  Not ticked. It can be moved " + to + L"; tick it to include it in Apply.");
+			if (category(r) == Cat::unclear) {
+				line(L"  Unclear: nothing shows it needs to move. Move it only if the game stops with an Address Library error.");
+			}
+		} else {
+			const auto why = move_block_reason(r);
+			line(why.empty() ? L"  No change is offered." : L"  Cannot be moved here: " + why);
+		}
+
+		head(L"THIS COPY");
+		line(L"  Source: " + r.mod);
+		line(L"  Folder: " + folder_text(r.inLegacy));
+		line(L"  Path: " + r.path);
+		line(L"  Used by the game: " + r.used);
+
+		head(L"FILE");
+		line(L"  Built: " + r.built + L"    SHA-256: " + widen(r.sha256.substr(0, 16)) + (r.sha256.size() > 16 ? L"…" : L""));
+		const auto& f = r.facts;
+		wchar_t     b[160];
+		swprintf(b, std::size(b), L"  Version independence: 0x%X / 0x%X (Address Library: %ls, V5 flag: %ls)", f.versionIndependence,
+			f.versionIndependenceEx, (f.versionIndependence & 1u) ? L"yes" : L"no", (f.versionIndependenceEx & 2u) ? L"yes" : L"no");
+		line(b);
+		line(L"  CommonLib: " + widen(f.lineage) + (f.ngImports ? L", NG loader imports" : L"") + (f.iddbShared ? L", shared IDDB" : L"") +
+			 L"; markers: " + (f.newRel ? L"REL/IDDB.h " : L"") + (f.oldRel ? L"REL/Relocation.h" : L"") +
+			 (!f.newRel && !f.oldRel ? L"none" : L""));
+		std::wstring listed;
+		for (const auto v : f.compatibleVersions) {
+			if (v) {
+				listed += (listed.empty() ? L"" : L", ") + widen(pl::ver_short(v));
 			}
 		}
+		if (!listed.empty()) {
+			line(L"  Game versions it lists: " + listed);
+		}
+		if (f.xseMinimum) {
+			line(L"  Minimum SKSE: " + widen(pl::ver_short(f.xseMinimum)));
+		}
+		return s;
+	}
+
+	void update_details()
+	{
+		const bool has = g.selRow >= 0 && static_cast<std::size_t>(g.selRow) < g.rows.size();
+		if (!has) {
+			SetWindowTextW(C(IDC_DET_TITLE), L"Details");
+			ShowWindow(C(IDC_DET_BADGE), SW_HIDE);
+			SetWindowTextW(C(IDC_DET_TEXT),
+				g.scanned ? L"Select a plugin in the list to see every copy of it, which one the game uses, and why it is or is not moved."
+				          : L"Pick your mod manager and folder above, then press Scan.\r\n\r\nScanning only reads files. Nothing changes on disk "
+				            L"until you press Apply and confirm.");
+			return;
+		}
+		const Row& r = g.rows[static_cast<std::size_t>(g.selRow)];
+		SetWindowTextW(C(IDC_DET_TITLE), r.file.c_str());
+		SetWindowTextW(C(IDC_DET_BADGE), badge_text(r).c_str());
+		ShowWindow(C(IDC_DET_BADGE), SW_SHOW);
+		InvalidateRect(C(IDC_DET_BADGE), nullptr, TRUE);
+		SetWindowTextW(C(IDC_DET_TEXT), details_text(r).c_str());
+	}
+
+	void update_buttons()
+	{
+		std::size_t n = 0, toL = 0, toP = 0, unclear = 0, hidden = 0;
+		for (const auto& r : g.rows) {
+			if (!r.ticked || !r.canMove) {
+				continue;
+			}
+			++n;
+			++(r.inLegacy ? toP : toL);
+			unclear += category(r) == Cat::unclear;
+			hidden += !visible(r);
+		}
+		const bool waiting = g.waitProc != nullptr;
+		EnableWindow(C(IDC_APPLY), n > 0 && !g.underUsvfs && !waiting && g.setupProblems.empty());
+		const std::wstring label = n ? L"Apply " + plural(n, L"change", L"changes") + L"…" : std::wstring(L"Apply changes…");
+		SetWindowTextW(C(IDC_APPLY), label.c_str());
+		InvalidateRect(C(IDC_APPLY), nullptr, FALSE);
+
+		std::wstring s;
+		if (!g.scanned) {
+			s = L"Not scanned yet.";
+		} else if (!n) {
+			s = L"Nothing ticked.";
+		} else {
+			s = std::to_wstring(n) + L" ticked: ";
+			if (toL) {
+				s += std::to_wstring(toL) + L" to Legacy";
+			}
+			if (toP) {
+				s += std::wstring(toL ? L", " : L"") + std::to_wstring(toP) + L" back to SKSE\\Plugins";
+			}
+			if (unclear) {
+				s += L"  •  " + std::to_wstring(unclear) + L" unclear";
+			}
+			if (hidden) {
+				s += L"  •  " + std::to_wstring(hidden) + L" hidden by the filter";
+			}
+		}
+		if (g.scanned && !g.setupProblems.empty()) {
+			s += L"  —  moves are disabled for this setup";
+		}
+		SetWindowTextW(C(IDC_SELINFO), s.c_str());
+	}
+
+	void update_banner()
+	{
+		struct Msg
+		{
+			int          rank;
+			ui::Tone     tone;
+			ui::Icon     icon;
+			std::wstring text;
+		};
+		std::vector<Msg> m;
+		if (g.underUsvfs) {
+			m.push_back({ 0, ui::Tone::error, ui::Icon::error,
+				L"Started inside Mod Organizer's virtual file system: changes are disabled here. Close this window and start "
+				L"SKSE-Bridge-Mover.exe from Explorer." });
+		}
+		if (!g.scanError.empty()) {
+			m.push_back({ 0, ui::Tone::error, ui::Icon::error, L"Scan failed: " + g.scanError });
+		}
+		if (g.scanned && !g.setupProblems.empty()) {
+			m.push_back({ 0, ui::Tone::error, ui::Icon::error,
+				L"Moves are disabled for this setup: " + g.setupProblems.front() +
+					(g.setupProblems.size() > 1 ? L" (and " + plural(g.setupProblems.size() - 1, L"more problem", L"more problems") + L" in the activity log)"
+					                            : L"") });
+		}
+		if (g.waitProc) {
+			m.push_back({ 1, ui::Tone::accent, ui::Icon::info,
+				L"Waiting for Skyrim to close. The setup is scanned afterwards and the plugins SKSE-Bridge reported are ticked." });
+		}
+		if (!g.doneNote.empty()) {
+			m.push_back({ 2, ui::Tone::ok, ui::Icon::info, g.doneNote });
+		}
+		if (g.scanned) {
+			if (g.bridgeMod.empty()) {
+				m.push_back({ 1, ui::Tone::warn, ui::Icon::warning,
+					L"No SKSE-Bridge.dll is used by the game in this setup. Plugins in Legacy do not load without it." });
+			}
+			if (const auto tw = vfs::loaded_twice(g.state).size()) {
+				m.push_back({ 1, ui::Tone::warn, ui::Icon::warning,
+					plural(tw, L"plugin is", L"plugins are") + L" used from both SKSE\\Plugins and Legacy: SKSE and SKSE-Bridge both load " +
+						(tw == 1 ? L"it" : L"them") + L" (see Problems)." });
+			}
+			if (!chosen_game()) {
+				m.push_back({ 1, ui::Tone::warn, ui::Icon::warning,
+					L"Pick the game version you play (top right): the advice depends on it. 1.7.104 is assumed until then." });
+			}
+		}
+		std::stable_sort(m.begin(), m.end(), [](const Msg& a, const Msg& b) { return a.rank < b.rank; });
+		g.banner.on = !m.empty();
+		if (g.banner.on) {
+			g.banner.tone = m.front().tone;
+			g.banner.icon = m.front().icon;
+			g.banner.text = m.front().text;
+			for (std::size_t i = 1; i < m.size() && i < 3; ++i) {
+				g.banner.text += L"\n" + m[i].text;
+			}
+			if (m.size() > 3) {
+				g.banner.text += L"\n(" + plural(m.size() - 3, L"more message", L"more messages") + L" in the activity log)";
+			}
+			SetWindowTextW(C(IDC_BANNER), g.banner.text.c_str());
+		}
+		ShowWindow(C(IDC_BANNER), g.banner.on ? SW_SHOW : SW_HIDE);
+		layout();
+		InvalidateRect(C(IDC_BANNER), nullptr, TRUE);
+	}
+
+	void update_summary()
+	{
+		std::wstring s;
+		if (!g.scanned) {
+			s = L"Not scanned yet. Scanning only reads files.";
+		} else {
+			std::size_t unused = 0, attention = 0;
+			for (const auto& r : g.rows) {
+				const Cat c = category(r);
+				unused += c == Cat::unused;
+				attention += c == Cat::suggested || c == Cat::blocked || c == Cat::problem || c == Cat::unclear;
+			}
+			s = mode_label(g.scannedMode) + L"  •  " + plural(g.rows.size(), L"plugin DLL copy", L"plugin DLL copies") + L" (" +
+			    std::to_wstring(unused) + L" not used by the game)  •  " + std::to_wstring(attention) + L" need attention  •  " + g.scannedPath;
+		}
+		SetWindowTextW(C(IDC_SUMMARY), s.c_str());
+		const auto         game = chosen_game();
+		const std::wstring right = L"Skyrim " + (game ? widen(pl::ver_short(game)) : std::wstring(L"(not picked)")) + L"   •   SKSE " +
+		                           (g.skse ? widen(pl::ver_short(g.skse)) : std::wstring(L"not found")) + L"   •   legacy_runtime " +
+		                           widen(pl::ver_short(g.legacyRuntime));
+		SendMessageW(C(IDC_STATUS), SB_SETTEXTW, 1, reinterpret_cast<LPARAM>(right.c_str()));
+	}
+
+	int compare_rows(const Row& a, const Row& b, int col)
+	{
+		auto cmp = [](const std::wstring& x, const std::wstring& y) { return lower(x).compare(lower(y)); };
+		switch (col) {
+		case 0: return static_cast<int>(category(a)) - static_cast<int>(category(b));
+		case 1: return cmp(a.file, b.file);
+		case 2: return cmp(used_text(a), used_text(b));
+		case 3: return static_cast<int>(a.inLegacy) - static_cast<int>(b.inLegacy);
+		case 4: return cmp(change_text(a), change_text(b));
+		case 5: return cmp(a.mod, b.mod);
+		case 6: return cmp(a.built, b.built);
+		case 7: return cmp(widen(a.res.text), widen(b.res.text));
+		}
+		return 0;
+	}
+
+	void fill_list()
+	{
+		const HWND lv = C(IDC_LIST);
 		g.filling = true;
 		SendMessageW(lv, WM_SETREDRAW, FALSE, 0);
 		ListView_DeleteAllItems(lv);
-		int idx = 0;
+		ListView_RemoveAllGroups(lv);
+		std::vector<std::size_t> order;
+		std::size_t              counts[static_cast<int>(Cat::count)]{};
 		for (std::size_t i = 0; i < g.rows.size(); ++i) {
-			const Row& r = g.rows[i];
-			if (!visible(r)) {
+			if (visible(g.rows[i])) {
+				order.push_back(i);
+				++counts[static_cast<int>(category(g.rows[i]))];
+			}
+		}
+		if (g.sortCol >= 0) {
+			std::stable_sort(order.begin(), order.end(), [](std::size_t a, std::size_t b) {
+				const int c = compare_rows(g.rows[a], g.rows[b], g.sortCol);
+				return g.sortAsc ? c < 0 : c > 0;
+			});
+		}
+		for (int k = 0; k < static_cast<int>(Cat::count); ++k) {
+			if (!counts[k]) {
 				continue;
 			}
-			LVITEMW it{};
-			it.mask = LVIF_TEXT | LVIF_PARAM;
+			std::wstring head = std::wstring(cat_info(static_cast<Cat>(k)).group) + L"   (" + std::to_wstring(counts[k]) + L")";
+			LVGROUP      gr{};
+			gr.cbSize = sizeof(gr);
+			gr.mask = LVGF_HEADER | LVGF_GROUPID | LVGF_STATE;
+			gr.pszHeader = head.data();
+			gr.iGroupId = k + 1;
+			gr.stateMask = LVGS_COLLAPSIBLE;
+			gr.state = LVGS_COLLAPSIBLE;
+			ListView_InsertGroup(lv, -1, &gr);
+		}
+		int idx = 0, selIdx = -1;
+		g.selRow = -1;
+		for (const auto i : order) {
+			const Row&   r = g.rows[i];
+			std::wstring badge = badge_text(r);
+			LVITEMW      it{};
+			it.mask = LVIF_TEXT | LVIF_PARAM | LVIF_GROUPID;
 			it.iItem = idx;
-			std::wstring ch = change_text(r);
-			it.pszText = ch.data();
+			it.pszText = badge.data();
 			it.lParam = static_cast<LPARAM>(i);
+			it.iGroupId = static_cast<int>(category(r)) + 1;
 			const int    at = ListView_InsertItem(lv, &it);
-			std::wstring cols[] = { r.file, r.mod, r.inLegacy ? L"Legacy" : L"Plugins", r.used, r.built, status_text(r) };
-			for (int k = 0; k < 6; ++k) {
+			std::wstring cols[] = { r.file, used_text(r), folder_text(r.inLegacy), change_text(r), r.mod, r.built, widen(r.res.text) };
+			for (int k = 0; k < 7; ++k) {
 				ListView_SetItemText(lv, at, k + 1, cols[k].data());
 			}
-			const bool tick = keepChecks ? wasChecked.count(lower(r.path)) > 0 && r.canMove : suggested(r);
-			ListView_SetCheckState(lv, at, tick);
+			// no tick box at all on a row that cannot move (state image 0)
+			ListView_SetItemState(lv, at, INDEXTOSTATEIMAGEMASK(r.canMove ? (r.ticked ? 2 : 1) : 0), LVIS_STATEIMAGEMASK);
+			if (!g.selPath.empty() && lower(r.path) == lower(g.selPath)) {
+				selIdx = at;
+				g.selRow = static_cast<int>(i);
+			}
 			++idx;
+		}
+		if (selIdx >= 0) {
+			ListView_SetItemState(lv, selIdx, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+			ListView_EnsureVisible(lv, selIdx, FALSE);
 		}
 		SendMessageW(lv, WM_SETREDRAW, TRUE, 0);
 		InvalidateRect(lv, nullptr, TRUE);
 		g.filling = false;
+		update_details();
 		update_buttons();
 	}
 
@@ -843,8 +1327,11 @@ namespace
 		const auto game = chosen_game();
 		for (auto& r : g.rows) {
 			classify(r, game);
+			r.ticked = suggested(r);
 		}
-		fill_list(false);
+		fill_list();
+		update_summary();
+		update_banner();
 	}
 
 	// ---------------------------------------------------------------- scanning
@@ -1271,7 +1758,9 @@ namespace
 	{
 		const std::wstring p = no_slash(trim(text_of(IDC_PATH)));
 		if (p.empty() || !is_dir(p)) {
+			g.scanError = p.empty() ? L"no folder is selected. Pick one with Browse, or a detected one." : L"the folder does not exist: " + p;
 			status(L"That folder does not exist. Pick one with Browse.");
+			update_banner();
 			return;
 		}
 		SetCursor(LoadCursorW(nullptr, IDC_WAIT));
@@ -1281,8 +1770,11 @@ namespace
 			SetCursor(LoadCursorW(nullptr, IDC_ARROW));
 			status(error);
 			log(error);
+			g.scanError = error;
+			update_banner();
 			return;
 		}
+		g.scanError.clear();
 		g.state = su.state;
 		g.setupProblems = su.problems;
 		g.scannedMode = g.mode;
@@ -1316,7 +1808,10 @@ namespace
 		build_rows();
 		g.scanned = true;
 		mark_flagged();
-		fill_list(false);
+		for (auto& r : g.rows) {
+			r.ticked = suggested(r);
+		}
+		fill_list();
 		SetCursor(LoadCursorW(nullptr, IDC_ARROW));
 
 		std::size_t toL = 0, maybe = 0, toP = 0, unsup = 0, copies = 0, overridden = 0;
@@ -1352,6 +1847,8 @@ namespace
 			msg = L"Pick the game version you play: the advice depends on it.";
 		}
 		status(msg);
+		update_summary();
+		update_banner();
 	}
 
 	// ---------------------------------------------------------------- moving and undo
@@ -1423,7 +1920,21 @@ namespace
 		return ok && n == s.size() && MoveFileExW(tmp.c_str(), g.undoFile.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 	}
 
-	void update_undo() { EnableWindow(C(IDC_UNDO), !load_batches().empty() && !g.underUsvfs); }
+	void update_undo()
+	{
+		const auto all = load_batches();
+		EnableWindow(C(IDC_UNDO), !all.empty() && !g.underUsvfs);
+		std::wstring s = L"Nothing to undo.";
+		if (!all.empty()) {
+			const auto& b = all.back();
+			s = L"Undo would reverse: " + b.action + L", " + plural(b.moves.size(), L"file", L"files") + L", " + pretty_time(b.time) + L" (" +
+			    b.mode + L")";
+			if (all.size() > 1) {
+				s += L"  \u2022  " + std::to_wstring(all.size()) + L" changes can be undone, newest first";
+			}
+		}
+		SetWindowTextW(C(IDC_UNDOINFO), s.c_str());
+	}
 
 	const wchar_t* mode_name() { return g.mode == Mode::mo2 ? L"mo2" : g.mode == Mode::vortex ? L"vortex" : L"raw"; }
 
@@ -1432,18 +1943,21 @@ namespace
 		if (pids_named(L"SkyrimSE.exe").empty()) {
 			return false;
 		}
-		ask(L"Skyrim is running. Close the game first, so its files are not in use.", L"SKSE-Bridge Mover", MB_OK | MB_ICONWARNING);
+		notify(ui::Icon::warning, L"Skyrim is running", L"Close the game first, so its plugin files are not in use. Nothing was changed.");
 		return true;
 	}
 
-	void next_steps()
+	std::wstring next_step_text()
 	{
 		switch (g.mode) {
-		case Mode::mo2: log(L"Next: press F5 in Mod Organizer, then start the game from MO2 and check SKSE-Bridge.log."); break;
-		case Mode::vortex: log(L"Next: open Vortex and click Deploy Mods, then start the game through SKSE."); break;
-		case Mode::raw: log(L"Next: start the game through SKSE and check SKSE-Bridge.log."); break;
+		case Mode::mo2: return L"press F5 in Mod Organizer, then start the game from MO2 and check SKSE-Bridge.log.";
+		case Mode::vortex: return L"open Vortex and click Deploy Mods, then start the game through SKSE.";
+		case Mode::raw: break;
 		}
+		return L"start the game through SKSE and check SKSE-Bridge.log.";
 	}
+
+	void next_steps() { log(L"Next: " + next_step_text()); }
 
 	struct WinFileOps : vfs::FileOps
 	{
@@ -1470,14 +1984,16 @@ namespace
 	bool still_current(vfs::State& fresh)
 	{
 		if (!g.scanned || g.scannedMode != g.mode || lower(g.scannedPath) != lower(no_slash(trim(text_of(IDC_PATH))))) {
-			ask(L"Scan this setup first.", L"SKSE-Bridge Mover", MB_OK | MB_ICONINFORMATION);
+			notify(ui::Icon::info, L"Scan this setup first",
+				L"The list does not belong to the mod manager and folder selected above. Press Scan, check the list, then apply.");
 			return false;
 		}
 		Setup        su;
 		std::wstring error;
 		if (!build_setup(g.scannedMode, g.scannedPath, su, error) || fingerprint(su.state) != fingerprint(g.state)) {
-			ask(L"The plugin files or the mod list changed since the last scan. Nothing was moved; scan again and check the list.",
-				L"SKSE-Bridge Mover", MB_OK | MB_ICONWARNING);
+			notify(ui::Icon::warning, L"The files changed since the last scan",
+				L"Nothing was changed. The plugin files or the mod list changed after the list was made, so the list is scanned again "
+				L"now. Check it, then try again.");
 			do_scan();
 			return false;
 		}
@@ -1485,17 +2001,6 @@ namespace
 		return true;
 	}
 
-	std::wstring join_lines(const std::vector<std::wstring>& v, std::size_t max = 15)
-	{
-		std::wstring s;
-		for (std::size_t i = 0; i < v.size() && i < max; ++i) {
-			s += L"\n- " + v[i];
-		}
-		if (v.size() > max) {
-			s += L"\n... and " + std::to_wstring(v.size() - max) + L" more (see the log)";
-		}
-		return s;
-	}
 
 	void record(const std::wstring& action, const std::vector<vfs::PhysMove>& moves)
 	{
@@ -1509,34 +2014,63 @@ namespace
 		}
 	}
 
+	// One line per planned move for the confirmation: file, direction, where it is, full path.
+	std::vector<std::wstring> move_lines(const vfs::State& st, const std::vector<vfs::PhysMove>& moves, bool& gameFolder)
+	{
+		std::vector<std::wstring> lines;
+		gameFolder = false;
+		for (const auto& m : moves) {
+			// which source the file is in, so a move inside the game's own Data folder is named as such
+			std::wstring src;
+			for (const auto& c : st.copies) {
+				if (lower(vfs::physical(st, c)) == lower(m.from)) {
+					src = st.sources[c.source].name;
+					break;
+				}
+			}
+			const bool inGame = src == kGameDataSource;
+			gameFolder |= inGame;
+			const bool toLegacy = lower(leaf_of(parent_of(m.to))) == L"legacy";
+			lines.push_back(leaf_of(m.from) + L"   " + (toLegacy ? L"SKSE\\Plugins → Legacy" : L"Legacy → SKSE\\Plugins") + L"   " +
+							(inGame ? std::wstring(L"[GAME DATA FOLDER, not a mod]") : L"[" + src + L"]") + L"\n      " + m.from);
+		}
+		return lines;
+	}
+
+	std::wstring list_text(const std::vector<std::wstring>& lines, std::size_t max = 40)
+	{
+		std::wstring s;
+		for (std::size_t i = 0; i < lines.size() && i < max; ++i) {
+			s += (s.empty() ? L"" : L"\n") + lines[i];
+		}
+		if (lines.size() > max) {
+			s += L"\n… and " + std::to_wstring(lines.size() - max) + L" more (all are in the activity log)";
+		}
+		return s;
+	}
+
 	void do_apply()
 	{
 		if (g.underUsvfs || game_running()) {
 			return;
 		}
 		if (!g.setupProblems.empty()) {
-			ask(L"Moves are disabled for this setup:" + join_lines(g.setupProblems), L"SKSE-Bridge Mover", MB_OK | MB_ICONWARNING);
+			notify(ui::Icon::warning, L"Moves are disabled for this setup", L"Nothing was moved. Solve these first, then scan again:" + bullets(g.setupProblems));
 			return;
 		}
-		const HWND                lv = C(IDC_LIST);
 		std::vector<vfs::Request> req;
-		std::size_t               risky = 0;
-		for (int i = 0, n = ListView_GetItemCount(lv); i < n; ++i) {
-			if (!ListView_GetCheckState(lv, i)) {
+		std::size_t               risky = 0, unclear = 0, hidden = 0;
+		for (const auto& r : g.rows) {
+			if (!r.ticked || !r.canMove) {
 				continue;
 			}
-			LVITEMW it{};
-			it.mask = LVIF_PARAM;
-			it.iItem = i;
-			ListView_GetItem(lv, &it);
-			const Row& r = g.rows[static_cast<std::size_t>(it.lParam)];
-			if (r.canMove) {
-				req.push_back({ r.file, !r.inLegacy });
-				risky += r.inLegacy && r.res.advice == pl::Advice::ok && r.res.target.translate;
-			}
+			req.push_back({ r.file, !r.inLegacy });
+			risky += r.inLegacy && r.res.advice == pl::Advice::ok && r.res.target.translate;
+			unclear += category(r) == Cat::unclear;
+			hidden += !visible(r);
 		}
 		if (req.empty()) {
-			ask(L"Tick at least one plugin first.", L"SKSE-Bridge Mover", MB_OK | MB_ICONINFORMATION);
+			notify(ui::Icon::info, L"Nothing is ticked", L"Tick the plugins you want to move, then press Apply.");
 			return;
 		}
 		vfs::State fresh;
@@ -1548,44 +2082,84 @@ namespace
 			for (const auto& pr : p.problems) {
 				log(L"REFUSED  " + pr);
 			}
-			ask(L"Nothing was moved:" + join_lines(p.problems), L"SKSE-Bridge Mover", MB_OK | MB_ICONWARNING);
+			notify(ui::Icon::warning, L"Nothing was moved", L"These changes cannot be made safely as they are:" + bullets(p.problems, 10));
 			return;
 		}
-		std::vector<std::wstring> lines;
-		bool gameFolder = false;
+
+		bool       gameFolder = false;
+		const auto lines = move_lines(fresh, p.moves, gameFolder);
+		std::size_t nToL = 0;
 		for (const auto& m : p.moves) {
-			// which source the file is in, so a move inside the game's own Data folder is named as such
-			std::wstring src;
-			for (const auto& c : fresh.copies) {
-				if (lower(vfs::physical(fresh, c)) == lower(m.from)) {
-					src = fresh.sources[c.source].name;
-					break;
-				}
-			}
-			const bool inGame = src == kGameDataSource;
-			gameFolder |= inGame;
-			lines.push_back((inGame ? L"[GAME DATA FOLDER, not a mod]  " : L"[" + src + L"]  ") + m.from + L"  →  " +
-			                (lower(leaf_of(parent_of(m.to))) == L"legacy" ? L"Legacy" : L"SKSE\\Plugins"));
+			nToL += lower(leaf_of(parent_of(m.to))) == L"legacy";
 		}
-		std::wstring text = L"Move these " + std::to_wstring(p.moves.size()) + L" file(s)?" + join_lines(lines);
-		if (!p.notes.empty()) {
-			text += L"\n" + join_lines(p.notes);
+		const std::size_t nToP = p.moves.size() - nToL;
+		log(L"Planned: " + plural(p.moves.size(), L"move", L"moves") + L" (waiting for confirmation)");
+		for (const auto& l : lines) {
+			log(L"  " + replace_all(l, L"\n      ", L"  "));
 		}
+
+		std::vector<std::wstring> warns;
 		if (gameFolder) {
-			text += L"\n\nNOTE: this moves file(s) inside the game's own Data folder (outside MO2's mods folder). MO2 does not track them; "
-			        L"Undo here puts them back.";
+			warns.push_back(L"Some files are in the game's own Data folder, outside MO2's mods folder. MO2 does not track them; only Undo here "
+			                L"puts them back.");
 		}
-		if (g.bridgeMod.empty() && std::any_of(req.begin(), req.end(), [](const vfs::Request& r) { return r.toLegacy; })) {
-			text += L"\n\nWARNING: no SKSE-Bridge.dll is used by the game here. Plugins in Legacy do NOT load without it.";
+		if (g.bridgeMod.empty() && nToL) {
+			warns.push_back(L"No SKSE-Bridge.dll is used by the game here. Plugins in Legacy do NOT load without it.");
 		}
 		if (risky) {
-			text += L"\n\nWARNING: " + std::to_wstring(risky) +
-			        L" of the plugins you are taking out of Legacy are run by SKSE-Bridge for another game version. They will probably stop working.";
+			warns.push_back(plural(risky, L"plugin", L"plugins") + L" you are taking out of Legacy " + (risky == 1 ? L"is" : L"are") +
+			                L" run by SKSE-Bridge for another game version. " + (risky == 1 ? L"It" : L"They") + L" will probably stop working.");
 		}
-		text += L"\n\nIf any move fails, the others are moved back. You can undo this afterwards.";
-		if (ask(text, L"Apply changes") != IDYES) {
+		if (unclear) {
+			warns.push_back(plural(unclear, L"ticked plugin is", L"ticked plugins are") +
+			                L" \"unclear\": nothing shows they need to move. Move them only if the game stops with an Address Library error.");
+		}
+		if (hidden) {
+			warns.push_back(plural(hidden, L"ticked plugin is", L"ticked plugins are") + L" hidden by the current filter. " +
+			                (hidden == 1 ? L"It is" : L"They are") + L" included and listed below.");
+		}
+
+		std::wstring content;
+		if (nToL) {
+			content += plural(nToL, L"file goes", L"files go") + L" to Legacy (SKSE-Bridge runs them).";
+		}
+		if (nToP) {
+			content += std::wstring(content.empty() ? L"" : L"\n") + plural(nToP, L"file goes", L"files go") +
+			           L" back to SKSE\\Plugins (SKSE loads them).";
+		}
+		content += L"\nEach file is renamed inside its own folder; nothing is copied or deleted.";
+		if (!p.notes.empty()) {
+			content += bullets(p.notes);
+		}
+		if (!warns.empty()) {
+			content += L"\n\nWarnings:";
+			for (const auto& wn : warns) {
+				content += L"\n⚠ " + wn;
+			}
+		}
+
+		ui::Dialog d;
+		d.icon = warns.empty() ? ui::Icon::info : ui::Icon::warning;
+		d.instruction = L"Move " + plural(p.moves.size(), L"file", L"files") + L"?";
+		d.content = content;
+		d.expanded = list_text(lines);
+		d.expandedOpen = lines.size() <= 15;
+		d.expandLabel = L"Show all " + plural(lines.size(), L"file", L"files");
+		d.collapseLabel = L"Hide the file list";
+		d.footer = L"If any move fails, the files already moved are moved back. Afterwards, Undo reverses the whole change.";
+		d.footerIcon = ui::Icon::info;
+		d.buttons = { { IDB_MOVE, L"Move " + plural(p.moves.size(), L"file", L"files") } };
+		d.cancel = true;
+		d.defaultId = warns.empty() ? IDB_MOVE : IDCANCEL;
+		if (!warns.empty()) {
+			d.verification = L"I have read the warnings";
+			d.requireVerification = true;
+		}
+		if (dialog(d) != IDB_MOVE) {
+			log(L"Cancelled: nothing was moved.");
 			return;
 		}
+
 		log(L"=== Applying " + std::to_wstring(p.moves.size()) + L" move(s) ===");
 		WinFileOps ops;
 		const auto r = vfs::execute(p.moves, ops);
@@ -1597,26 +2171,34 @@ namespace
 			log(L"Done: " + std::to_wstring(r.applied.size()) + L" file(s) moved.");
 			next_steps();
 		} else {
+			std::vector<std::wstring> details;
 			for (const auto& m : r.rolledBack) {
 				log(L"moved back " + m.to + L" -> " + m.from);
+				details.push_back(L"moved back: " + m.from);
 			}
 			for (const auto& m : r.applied) {
 				log(L"STILL MOVED (could not move back) " + m.from + L" -> " + m.to);
+				details.push_back(L"STILL MOVED: " + m.from + L" → " + m.to);
 			}
 			record(L"move (partly rolled back)", r.applied);  // what stays in effect can still be undone
 			log(L"FAILED: " + r.error);
-			ask(L"The move failed: " + r.error +
-			        (r.applied.empty() ? L"\n\nEverything was moved back; nothing changed."
-			                           : L"\n\n" + std::to_wstring(r.applied.size()) + L" file(s) could not be moved back. They are in the Undo list."),
-				L"SKSE-Bridge Mover", MB_OK | MB_ICONERROR);
+			notify(ui::Icon::error,
+				r.applied.empty() ? std::wstring(L"The move failed. Nothing changed.")
+				                  : L"The move failed. " + plural(r.applied.size(), L"file", L"files") + L" could not be moved back.",
+				L"Error: " + r.error +
+					(r.applied.empty() ? L"\n\nEvery file that had been moved was moved back."
+				                       : L"\n\nThose moves are in the Undo list. Use Undo once the cause is fixed (for example a file open in "
+				                         L"another program)."),
+				list_text(details));
 		}
 		do_scan();
 		update_undo();
+		if (r.ok) {
+			g.doneNote = L"Done: " + plural(r.applied.size(), L"file", L"files") + L" moved. Next: " + next_step_text();
+			update_banner();
+		}
 		if (g.fb.on && r.ok) {
-			const wchar_t* how = g.mode == Mode::mo2 ? L"Press F5 in Mod Organizer, then start the game from MO2 again."
-			                     : g.mode == Mode::vortex ? L"Click Deploy Mods in Vortex, then start the game again."
-			                                              : L"Start the game again through SKSE.";
-			ask(std::wstring(L"Done: ") + std::to_wstring(r.applied.size()) + L" file(s) moved.\n\n" + how, L"SKSE-Bridge Mover", MB_OK | MB_ICONINFORMATION);
+			notify(ui::Icon::info, L"Done: " + plural(r.applied.size(), L"file", L"files") + L" moved", next_step_text());
 		}
 	}
 
@@ -1636,11 +2218,29 @@ namespace
 			for (const auto& pr : p.problems) {
 				log(L"UNDO REFUSED  " + pr);
 			}
-			ask(L"Undo is not possible right now; the change stays in the Undo list:" + join_lines(p.problems), L"SKSE-Bridge Mover",
-				MB_OK | MB_ICONWARNING);
+			notify(ui::Icon::warning, L"Undo is not possible right now",
+				L"Nothing was changed; the change stays in the Undo list." + bullets(p.problems, 10));
 			return;
 		}
-		if (ask(L"Undo the last " + last.action + L" (" + std::to_wstring(last.moves.size()) + L" file(s), " + last.time + L")?", L"Undo") != IDYES) {
+		bool       gameFolder = false;
+		const auto lines = move_lines(fresh, p.moves, gameFolder);
+		ui::Dialog d;
+		d.icon = ui::Icon::info;
+		d.instruction = L"Undo the last change?";
+		d.content = L"\"" + last.action + L"\" from " + pretty_time(last.time) + L" (" + last.mode + L"): " +
+		            plural(p.moves.size(), L"file goes", L"files go") + L" back to where " + (p.moves.size() == 1 ? L"it was." : L"they were.") +
+		            bullets(p.notes) +
+		            (gameFolder ? L"\n⚠ Some files are in the game's own Data folder, outside MO2's mods folder." : L"");
+		d.expanded = list_text(lines);
+		d.expandedOpen = lines.size() <= 15;
+		d.expandLabel = L"Show all " + plural(lines.size(), L"file", L"files");
+		d.collapseLabel = L"Hide the file list";
+		d.footer = L"If a move fails, the files already moved back are returned, and the change stays in the Undo list.";
+		d.footerIcon = ui::Icon::info;
+		d.buttons = { { IDB_UNDO, L"Undo " + plural(p.moves.size(), L"move", L"moves") } };
+		d.cancel = true;
+		if (dialog(d) != IDB_UNDO) {
+			log(L"Undo cancelled: nothing was changed.");
 			return;
 		}
 		log(L"=== Undoing " + last.action + L" from " + last.time + L" ===");
@@ -1660,12 +2260,16 @@ namespace
 			}
 		} else {
 			log(L"UNDO FAILED: " + r.error);
-			ask(L"Undo failed: " + r.error + L"\n\n" + std::to_wstring(remaining.size()) + L" of " + std::to_wstring(last.moves.size()) +
-			        L" move(s) are still in effect and stay in the Undo list.",
-				L"SKSE-Bridge Mover", MB_OK | MB_ICONERROR);
+			notify(ui::Icon::error, L"Undo failed",
+				L"Error: " + r.error + L"\n\n" + std::to_wstring(remaining.size()) + L" of " + std::to_wstring(last.moves.size()) +
+					L" move(s) are still in effect and stay in the Undo list.");
 		}
 		update_undo();
 		do_scan();
+		if (r.ok) {
+			g.doneNote = L"Undone: " + plural(r.applied.size(), L"file", L"files") + L" moved back. Next: " + next_step_text();
+			update_banner();
+		}
 	}
 
 	// ---------------------------------------------------------------- modes and the bridge list
@@ -1692,7 +2296,10 @@ namespace
 		g.state = {};
 		g.setupProblems.clear();
 		g.scanned = false;
-		fill_list(false);
+		g.scanError.clear();
+		g.doneNote.clear();
+		g.selPath.clear();
+		fill_list();
 		SetWindowTextW(C(IDC_PATH), L"");
 		EnableWindow(C(IDC_FIND), m == Mode::mo2);
 		g.detected.clear();
@@ -1724,6 +2331,8 @@ namespace
 			break;
 		}
 		fill_detected();
+		update_summary();
+		update_banner();
 		status(g.detected.empty() ? (m == Mode::mo2 ? L"Nothing detected automatically. Try Search drives, or Browse."
 		                                            : L"Nothing detected automatically. Use Browse to pick the folder.")
 		                          : L"Press Scan.");
@@ -1908,7 +2517,9 @@ namespace
 			do_scan();
 		} else {
 			status(L"Pick the folder, then press Scan.");
+			update_banner();
 		}
+		update_buttons();
 	}
 
 	// ---------------------------------------------------------------- window
@@ -1916,71 +2527,271 @@ namespace
 	{
 		const HWND h = CreateWindowExW(ex, cls, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 10, 10, g.wnd,
 			reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), g.inst, nullptr);
-		SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(g.font), TRUE);
+		SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(g.fonts.body), TRUE);
 		g.c[id] = h;
 		return h;
 	}
 
+	// Controls painted on the light setup band (the rest sits on the window colour).
+	bool in_band(int id)
+	{
+		switch (id) {
+		case IDC_TITLE:
+		case IDC_SUBTITLE:
+		case IDC_LBL_MGR:
+		case IDC_MO2:
+		case IDC_VORTEX:
+		case IDC_RAW:
+		case IDC_LBL_DET:
+		case IDC_LBL_PATH:
+		case IDC_LBL_GAME:
+		case IDC_HINT:
+		case IDC_SCAN:
+		case IDC_BROWSE:
+		case IDC_FIND: return true;
+		}
+		return false;
+	}
+
+	void set_fonts()
+	{
+		for (const auto& [id, h] : g.c) {
+			SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(g.fonts.body), FALSE);
+		}
+		auto f = [](int id, HFONT font) { SendMessageW(C(id), WM_SETFONT, reinterpret_cast<WPARAM>(font), FALSE); };
+		f(IDC_TITLE, g.fonts.title);
+		f(IDC_DET_TITLE, g.fonts.heading);
+		f(IDC_DET_BADGE, g.fonts.bold);
+		f(IDC_SELINFO, g.fonts.bold);
+		f(IDC_LOG_LBL, g.fonts.bold);
+		f(IDC_APPLY, g.fonts.bold);
+		f(IDC_HINT, g.fonts.small);
+		f(IDC_UNDOINFO, g.fonts.small);
+		if (g.tip) {
+			SendMessageW(g.tip, WM_SETFONT, reinterpret_cast<WPARAM>(g.fonts.body), FALSE);
+		}
+	}
+
+	void apply_fonts()
+	{
+		ui::Fonts old = g.fonts;
+		g.fonts = ui::make_fonts(static_cast<UINT>(g.dpi));
+		set_fonts();
+		old.destroy();
+	}
+
+	void make_brushes()
+	{
+		for (HBRUSH* b : { &g.brWindow, &g.brBand }) {
+			if (*b) {
+				DeleteObject(*b);
+			}
+		}
+		g.brWindow = CreateSolidBrush(g.theme.window);
+		g.brBand = CreateSolidBrush(g.theme.band);
+	}
+
+	// A taller row than the font alone gives (a 1 px wide image list sets the row height).
+	void set_row_height()
+	{
+		const HIMAGELIST il = ImageList_Create(1, S(26), ILC_COLOR32, 1, 0);
+		const HIMAGELIST old = ListView_SetImageList(C(IDC_LIST), il, LVSIL_SMALL);
+		if (old) {
+			ImageList_Destroy(old);
+		}
+	}
+
+	void add_tip(int id, const wchar_t* text)
+	{
+		TTTOOLINFOW ti{};
+		ti.cbSize = sizeof(ti);
+		ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+		ti.hwnd = g.wnd;
+		ti.uId = reinterpret_cast<UINT_PTR>(C(id));
+		ti.lpszText = const_cast<LPWSTR>(text);
+		SendMessageW(g.tip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&ti));
+	}
+
+	int text_height(const std::wstring& text, HFONT font, int width)
+	{
+		const HDC     dc = GetDC(g.wnd);
+		const HGDIOBJ of = SelectObject(dc, font);
+		RECT          r{ 0, 0, std::max(width, 1), 0 };
+		DrawTextW(dc, text.c_str(), -1, &r, DT_WORDBREAK | DT_NOPREFIX | DT_EDITCONTROL | DT_CALCRECT);
+		SelectObject(dc, of);
+		ReleaseDC(g.wnd, dc);
+		return r.bottom - r.top;
+	}
+
 	void layout()
+	{
+		if (!C(IDC_LIST)) {
+			return;
+		}
+		RECT rc{};
+		GetClientRect(g.wnd, &rc);
+		const int W = rc.right, H = rc.bottom;
+		const int m = S(16), gap = S(8), h = S(28), lblW = S(104);
+		HDWP      dwp = BeginDeferWindowPos(48);
+		auto      at = [&](int id, int x, int y, int w, int hh) {
+            dwp = DeferWindowPos(dwp, C(id), nullptr, x, y, std::max(w, 1), std::max(hh, 1), SWP_NOZORDER | SWP_NOACTIVATE);
+		};
+
+		// status bar (sizes itself), two parts: messages | game, SKSE, legacy_runtime
+		SendMessageW(C(IDC_STATUS), WM_SIZE, 0, 0);
+		RECT sb{};
+		GetWindowRect(C(IDC_STATUS), &sb);
+		const int sbH = sb.bottom - sb.top;
+		int       parts[2] = { std::max(S(200), W - S(460)), -1 };
+		SendMessageW(C(IDC_STATUS), SB_SETPARTS, 2, reinterpret_cast<LPARAM>(parts));
+
+		// ---- setup band
+		int       y = S(12);
+		const int gameW = std::clamp(W / 4, S(230), S(360));
+		at(IDC_TITLE, m, y, W - 2 * m - gameW - S(130), S(36));
+		at(IDC_LBL_GAME, W - m - gameW - S(118), y + S(10), S(110), S(20));
+		at(IDC_GAME, W - m - gameW, y + S(6), gameW, S(320));
+		y += S(38);
+		const bool compact = H < S(760);  // short screens: no subtitle, smaller log
+		ShowWindow(C(IDC_SUBTITLE), compact ? SW_HIDE : SW_SHOW);
+		if (!compact) {
+			at(IDC_SUBTITLE, m, y, W - 2 * m, S(20));
+			y += S(30);
+		} else {
+			y += S(4);
+		}
+		at(IDC_LBL_MGR, m, y + S(5), lblW, S(20));
+		int x = m + lblW;
+		at(IDC_MO2, x, y, S(150), h);
+		x += S(156);
+		at(IDC_VORTEX, x, y, S(90), h);
+		x += S(96);
+		at(IDC_RAW, x, y, S(280), h);
+		y += h + gap;
+		at(IDC_LBL_DET, m, y + S(5), lblW, S(20));
+		at(IDC_FIND, W - m - S(140), y, S(140), h);
+		at(IDC_DETECT, m + lblW, y + S(1), W - 2 * m - lblW - S(148), S(320));
+		y += h + gap;
+		at(IDC_LBL_PATH, m, y + S(5), lblW, S(20));
+		at(IDC_SCAN, W - m - S(110), y, S(110), h);
+		at(IDC_BROWSE, W - m - S(110) - S(8) - S(110), y, S(110), h);
+		at(IDC_PATH, m + lblW, y + S(2), W - 2 * m - lblW - S(236), h - S(4));
+		y += h + S(6);
+		const int hintH = std::clamp(text_height(text_of(IDC_HINT), g.fonts.small, W - 2 * m - lblW), S(16), S(48));
+		at(IDC_HINT, m + lblW, y, W - 2 * m - lblW, hintH);
+		y += hintH + S(12);
+		g.bandBottom = y;
+		y += S(12);
+
+		// ---- banner, summary, toolbar
+		if (g.banner.on) {
+			const int bh = std::clamp(text_height(g.banner.text, g.fonts.body, W - 2 * m - S(64)) + S(16), S(44), S(110));
+			at(IDC_BANNER, m, y, W - 2 * m, bh);
+			y += bh + S(10);
+		}
+		at(IDC_SUMMARY, m, y, W - 2 * m, S(20));
+		y += S(28);
+		const int filterW = std::clamp(W / 4, S(220), S(340));
+		at(IDC_FILTER, m, y + S(2), filterW, h - S(4));
+		x = m + filterW + S(18);
+		at(IDC_LBL_SHOW, x, y + S(5), S(46), S(20));
+		x += S(48);
+		at(IDC_SHOW, x, y + S(1), S(250), S(200));
+		at(IDC_UNTICK, W - m - S(110), y, S(110), h);
+		at(IDC_TICK, W - m - S(110) - S(8) - S(130), y, S(130), h);
+		y += h + S(10);
+
+		// ---- bottom up: status bar, activity log, action bar
+		const int bottom = H - sbH;
+		const int logH = !g.logShown ? 0 : compact ? S(64) : std::clamp(H / 7, S(90), S(160));
+		const int logTop = bottom - S(10) - logH;
+		at(IDC_LOG, m, logTop, W - 2 * m, std::max(logH, 1));
+		const int logHead = logTop - S(4) - S(26);
+		at(IDC_LOG_LBL, m, logHead + S(4), S(200), S(20));
+		at(IDC_LOG_TOGGLE, W - m - S(110), logHead, S(110), S(26));
+		const int barH = S(56), barY = logHead - S(12) - barH;
+		g.actionBar = { m, barY, W - m, barY + barH };
+		const int btnH = S(34), btnY = barY + (barH - btnH) / 2 + S(4);
+		at(IDC_APPLY, W - m - S(200), btnY, S(200), btnH);
+		at(IDC_UNDO, W - m - S(200) - S(10) - S(180), btnY, S(180), btnH);
+		const int infoW = W - 2 * m - S(200) - S(10) - S(180) - S(16);
+		at(IDC_SELINFO, m, barY + S(12), infoW, S(20));
+		at(IDC_UNDOINFO, m, barY + S(34), infoW, S(18));
+
+		// ---- list and details
+		const int mainBottom = barY - S(6);
+		const int detW = std::clamp(W * 32 / 100, S(320), S(540));
+		at(IDC_LIST, m, y, W - 2 * m - detW - S(12), mainBottom - y);
+		const int dx = W - m - detW, pad = S(14);
+		g.detailsCard = { dx, y, W - m, mainBottom };
+		at(IDC_DET_TITLE, dx + pad, y + pad, detW - 2 * pad, S(28));
+		at(IDC_DET_BADGE, dx + pad, y + pad + S(32), S(130), S(22));
+		at(IDC_DET_TEXT, dx + pad, y + pad + S(64), detW - 2 * pad, std::max(mainBottom - (y + pad + S(64)) - S(8), 1));
+		EndDeferWindowPos(dwp);
+		InvalidateRect(g.wnd, nullptr, TRUE);
+	}
+
+	void paint_background(HDC dc)
 	{
 		RECT rc{};
 		GetClientRect(g.wnd, &rc);
-		const int W = rc.right, H = rc.bottom, m = S(12), h = S(24), gap = S(8);
-		auto      at = [](int id, int x, int y, int w, int hh) { MoveWindow(C(id), x, y, std::max(w, 1), std::max(hh, 1), TRUE); };
-		int       y = m;
-		at(IDC_LBL_MGR, m, y + S(4), S(100), S(18));
-		at(IDC_MO2, m + S(104), y, S(150), h);
-		at(IDC_VORTEX, m + S(260), y, S(90), h);
-		at(IDC_RAW, m + S(356), y, S(260), h);
-		y += h + gap;
-		at(IDC_LBL_DET, m, y + S(4), S(100), S(18));
-		at(IDC_FIND, W - m - S(130), y, S(130), h);
-		at(IDC_DETECT, m + S(104), y, W - 2 * m - S(104) - S(138), S(300));
-		y += h + gap;
-		at(IDC_SCAN, W - m - S(90), y, S(90), h);
-		at(IDC_BROWSE, W - m - S(188), y, S(90), h);
-		at(IDC_PATH, m, y, W - 2 * m - S(196), h);
-		y += h + gap;
-		at(IDC_LBL_GAME, m, y + S(4), S(100), S(18));
-		at(IDC_GAME, m + S(104), y, S(420), S(300));
-		y += h + gap;
-		at(IDC_HINT, m, y, W - 2 * m, S(34));
-		y += S(34) + gap / 2;
-		const int logH = S(110), statusH = S(20), btnH = S(28);
-		const int listBottom = H - m - statusH - gap - logH - gap - btnH - gap;
-		at(IDC_LIST, m, y, W - 2 * m, listBottom - y);
-		y = listBottom + gap;
-		at(IDC_SHOWALL, m, y + S(4), S(230), S(20));
-		at(IDC_TICK, m + S(236), y, S(120), btnH);
-		at(IDC_UNTICK, m + S(362), y, S(100), btnH);
-		at(IDC_APPLY, W - m - S(190), y, S(190), btnH);
-		at(IDC_UNDO, W - m - S(190) - S(8) - S(140), y, S(140), btnH);
-		y += btnH + gap;
-		at(IDC_LOG, m, y, W - 2 * m, logH);
-		y += logH + gap;
-		at(IDC_STATUS, m, y, W - 2 * m, statusH);
+		RECT band{ 0, 0, rc.right, g.bandBottom };
+		FillRect(dc, &band, g.brBand);
+		RECT rest{ 0, g.bandBottom, rc.right, rc.bottom };
+		FillRect(dc, &rest, g.brWindow);
+		const HBRUSH border = CreateSolidBrush(g.theme.border);
+		RECT         line{ 0, g.bandBottom, rc.right, g.bandBottom + 1 };
+		FillRect(dc, &line, border);
+		FrameRect(dc, &g.detailsCard, border);
+		RECT sep{ g.actionBar.left, g.actionBar.top, g.actionBar.right, g.actionBar.top + 1 };
+		FillRect(dc, &sep, border);
+		DeleteObject(border);
 	}
 
 	void create_controls()
 	{
-		make(L"STATIC", L"Mod manager:", 0, IDC_LBL_MGR);
+		make(L"STATIC", L"SKSE-Bridge Mover", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, IDC_TITLE);
+		make(L"STATIC", L"Game version", SS_RIGHT, IDC_LBL_GAME);
+		make(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_GAME);
+		make(L"STATIC",
+			L"Puts each SKSE plugin where it runs for your game: Data\\SKSE\\Plugins (SKSE loads it) or Data\\SKSE\\Plugins\\Legacy "
+			L"(SKSE-Bridge runs it). Scanning only reads files; nothing changes until you press Apply and confirm.",
+			SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, IDC_SUBTITLE);
+		make(L"STATIC", L"Mod manager", 0, IDC_LBL_MGR);
 		make(L"BUTTON", L"Mod Organizer 2", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, IDC_MO2);
 		make(L"BUTTON", L"Vortex", BS_AUTORADIOBUTTON, IDC_VORTEX);
 		make(L"BUTTON", L"No mod manager (Skyrim folder)", BS_AUTORADIOBUTTON, IDC_RAW);
-		make(L"STATIC", L"Detected:", 0, IDC_LBL_DET);
+		make(L"STATIC", L"Detected", 0, IDC_LBL_DET);
 		make(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP | WS_GROUP, IDC_DETECT);
-		make(L"BUTTON", L"Search drives...", BS_PUSHBUTTON | WS_TABSTOP, IDC_FIND);
-		make(WC_EDITW, L"", ES_AUTOHSCROLL | WS_TABSTOP | WS_BORDER, IDC_PATH, WS_EX_CLIENTEDGE);
-		make(L"BUTTON", L"Browse...", BS_PUSHBUTTON | WS_TABSTOP, IDC_BROWSE);
-		make(L"BUTTON", L"Scan", BS_DEFPUSHBUTTON | WS_TABSTOP, IDC_SCAN);
-		make(L"STATIC", L"Game version:", 0, IDC_LBL_GAME);
-		make(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_GAME);
-		make(L"STATIC", L"", 0, IDC_HINT);
-		const HWND lv = make(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SHOWSELALWAYS | LVS_SINGLESEL | WS_TABSTOP | WS_BORDER, IDC_LIST, WS_EX_CLIENTEDGE);
+		make(L"BUTTON", L"Search drives…", BS_PUSHBUTTON | WS_TABSTOP, IDC_FIND);
+		make(L"STATIC", L"Folder", 0, IDC_LBL_PATH);
+		make(WC_EDITW, L"", ES_AUTOHSCROLL | WS_TABSTOP | WS_BORDER, IDC_PATH);
+		SendMessageW(C(IDC_PATH), EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"The folder to scan (Browse, or pick a detected one)"));
+		make(L"BUTTON", L"Browse…", BS_PUSHBUTTON | WS_TABSTOP, IDC_BROWSE);
+		make(L"BUTTON", L"Scan", BS_OWNERDRAW | WS_TABSTOP, IDC_SCAN);
+		make(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, IDC_HINT);
+
+		const HWND banner = make(L"STATIC", L"", SS_OWNERDRAW | SS_NOPREFIX, IDC_BANNER);
+		ShowWindow(banner, SW_HIDE);
+		make(L"STATIC", L"", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, IDC_SUMMARY);
+
+		make(WC_EDITW, L"", ES_AUTOHSCROLL | WS_TABSTOP | WS_BORDER, IDC_FILTER);
+		SendMessageW(C(IDC_FILTER), EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"Filter by plugin or mod  (Ctrl+F)"));
+		make(L"STATIC", L"Show", SS_RIGHT, IDC_LBL_SHOW);
+		const HWND show = make(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_SHOW);
+		for (const wchar_t* s : { L"Needs attention", L"All plugins the game uses", L"All copies, including unused" }) {
+			SendMessageW(show, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(s));
+		}
+		SendMessageW(show, CB_SETCURSEL, 0, 0);
+		make(L"BUTTON", L"Tick suggested", BS_PUSHBUTTON | WS_TABSTOP, IDC_TICK);
+		make(L"BUTTON", L"Untick all", BS_PUSHBUTTON | WS_TABSTOP, IDC_UNTICK);
+
+		const HWND lv = make(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SHOWSELALWAYS | LVS_SINGLESEL | WS_TABSTOP | WS_BORDER, IDC_LIST);
+		SetWindowTheme(lv, L"Explorer", nullptr);
 		ListView_SetExtendedListViewStyle(lv, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_INFOTIP);
-		const std::pair<const wchar_t*, int> cols[] = { { L"Change", 100 }, { L"Plugin", 200 }, { L"Mod", 200 }, { L"Folder", 64 },
-			{ L"Used by game", 150 }, { L"Built", 84 }, { L"Why", 600 } };
-		for (int i = 0; i < 7; ++i) {
+		const std::pair<const wchar_t*, int> cols[] = { { L"Status", 132 }, { L"Plugin", 220 }, { L"Used by game", 170 }, { L"Folder", 100 },
+			{ L"Change", 140 }, { L"Source", 200 }, { L"Built", 86 }, { L"Why", 600 } };
+		for (int i = 0; i < 8; ++i) {
 			LVCOLUMNW col{};
 			col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
 			col.pszText = const_cast<LPWSTR>(cols[i].first);
@@ -1988,28 +2799,120 @@ namespace
 			col.iSubItem = i;
 			ListView_InsertColumn(lv, i, &col);
 		}
-		make(L"BUTTON", L"Also list fine and unused copies", BS_AUTOCHECKBOX | WS_TABSTOP, IDC_SHOWALL);
-		make(L"BUTTON", L"Tick suggested", BS_PUSHBUTTON | WS_TABSTOP, IDC_TICK);
-		make(L"BUTTON", L"Untick all", BS_PUSHBUTTON | WS_TABSTOP, IDC_UNTICK);
-		make(L"BUTTON", L"Undo last change", BS_PUSHBUTTON | WS_TABSTOP, IDC_UNDO);
-		make(L"BUTTON", L"Apply ticked changes", BS_PUSHBUTTON | WS_TABSTOP, IDC_APPLY);
-		make(WC_EDITW, L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_HSCROLL | WS_BORDER, IDC_LOG, WS_EX_CLIENTEDGE);
-		make(L"STATIC", L"", SS_LEFTNOWORDWRAP, IDC_STATUS);
+		ListView_EnableGroupView(lv, TRUE);
+		set_row_height();
+
+		make(L"STATIC", L"Details", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, IDC_DET_TITLE);
+		make(L"STATIC", L"", SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX, IDC_DET_BADGE);
+		make(WC_EDITW, L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP, IDC_DET_TEXT);
+
+		make(L"STATIC", L"", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, IDC_SELINFO);
+		make(L"STATIC", L"", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, IDC_UNDOINFO);
+		make(L"BUTTON", L"Undo last change…", BS_PUSHBUTTON | WS_TABSTOP, IDC_UNDO);
+		make(L"BUTTON", L"Apply changes…", BS_OWNERDRAW | WS_TABSTOP, IDC_APPLY);
+
+		make(L"STATIC", L"Activity log", SS_LEFT | SS_NOPREFIX, IDC_LOG_LBL);
+		make(L"BUTTON", L"Hide log", BS_PUSHBUTTON | WS_TABSTOP, IDC_LOG_TOGGLE);
+		make(WC_EDITW, L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_HSCROLL | WS_BORDER | WS_TABSTOP, IDC_LOG);
+		make(STATUSCLASSNAMEW, L"", SBARS_SIZEGRIP, IDC_STATUS);
+
+		g.tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT, CW_USEDEFAULT,
+			CW_USEDEFAULT, CW_USEDEFAULT, g.wnd, nullptr, g.inst, nullptr);
+		SendMessageW(g.tip, TTM_SETMAXTIPWIDTH, 0, S(420));
+		add_tip(IDC_SCAN, L"Read the mod list and every plugin DLL again (F5). Only reads files.");
+		add_tip(IDC_FIND, L"Look for Mod Organizer folders on all fixed drives (can take a while).");
+		add_tip(IDC_TICK, L"Tick exactly the suggested changes again.");
+		add_tip(IDC_UNTICK, L"Untick every plugin.");
+		add_tip(IDC_UNDO, L"Move the files of the last applied change back. Shows the files and asks first.");
+		add_tip(IDC_APPLY, L"Shows every file that will move, with its source and destination, and asks before anything changes.");
+		add_tip(IDC_SHOW, L"Needs attention: what to check or move. All plugins: also those that are fine. All copies: also copies the game does not use.");
+		set_fonts();
 	}
 
 	void tick_all(bool suggestedOnly)
 	{
-		const HWND lv = C(IDC_LIST);
-		g.filling = true;
-		for (int i = 0, n = ListView_GetItemCount(lv); i < n; ++i) {
-			LVITEMW it{};
-			it.mask = LVIF_PARAM;
-			it.iItem = i;
-			ListView_GetItem(lv, &it);
-			ListView_SetCheckState(lv, i, suggestedOnly && suggested(g.rows[static_cast<std::size_t>(it.lParam)]));
+		for (auto& r : g.rows) {
+			r.ticked = suggestedOnly && suggested(r);
 		}
-		g.filling = false;
-		update_buttons();
+		fill_list();
+	}
+
+	void update_sort_arrows()
+	{
+		const HWND hd = ListView_GetHeader(C(IDC_LIST));
+		for (int i = 0, n = Header_GetItemCount(hd); i < n; ++i) {
+			HDITEMW hi{};
+			hi.mask = HDI_FORMAT;
+			Header_GetItem(hd, i, &hi);
+			hi.fmt &= ~(HDF_SORTUP | HDF_SORTDOWN);
+			if (i == g.sortCol) {
+				hi.fmt |= g.sortAsc ? HDF_SORTUP : HDF_SORTDOWN;
+			}
+			Header_SetItem(hd, i, &hi);
+		}
+	}
+
+	bool row_ok(LPARAM i) { return i >= 0 && static_cast<std::size_t>(i) < g.rows.size(); }
+
+	LRESULT list_custom_draw(NMLVCUSTOMDRAW* cd)
+	{
+		switch (cd->nmcd.dwDrawStage) {
+		case CDDS_PREPAINT: return CDRF_NOTIFYITEMDRAW;
+		case CDDS_ITEMPREPAINT: return cd->dwItemType == LVCDI_GROUP ? CDRF_DODEFAULT : CDRF_NOTIFYSUBITEMDRAW;
+		case CDDS_ITEMPREPAINT | CDDS_SUBITEM:
+			{
+				if (g.theme.highContrast || cd->dwItemType == LVCDI_GROUP || !row_ok(cd->nmcd.lItemlParam)) {
+					return CDRF_DODEFAULT;
+				}
+				const Row& r = g.rows[static_cast<std::size_t>(cd->nmcd.lItemlParam)];
+				const Cat  c = category(r);
+				HFONT      f = g.fonts.body;
+				cd->clrText = c == Cat::unused ? ui::tone(g.theme, ui::Tone::muted).text : g.theme.text;
+				cd->clrTextBk = g.theme.window;
+				switch (cd->iSubItem) {
+				case 0:
+					{
+						const auto t = ui::tone(g.theme, cat_info(c).tone);
+						cd->clrText = t.text;
+						cd->clrTextBk = t.bg;
+						f = g.fonts.bold;
+						break;
+					}
+				case 1:
+					if (r.exposed) {
+						f = g.fonts.bold;
+					}
+					break;
+				case 2: cd->clrText = r.exposed ? ui::tone(g.theme, ui::Tone::ok).text : ui::tone(g.theme, ui::Tone::muted).text; break;
+				case 4:
+					if (r.ticked && r.canMove) {
+						cd->clrText = ui::tone(g.theme, ui::Tone::accent).text;
+						f = g.fonts.bold;
+					} else {
+						cd->clrText = g.theme.subtle;
+					}
+					break;
+				}
+				SelectObject(cd->nmcd.hdc, f);
+				return CDRF_NEWFONT;
+			}
+		}
+		return CDRF_DODEFAULT;
+	}
+
+	void select_row_details(int item)
+	{
+		LVITEMW it{};
+		it.mask = LVIF_PARAM;
+		it.iItem = item;
+		if (item >= 0 && ListView_GetItem(C(IDC_LIST), &it) && row_ok(it.lParam)) {
+			g.selRow = static_cast<int>(it.lParam);
+			g.selPath = g.rows[static_cast<std::size_t>(it.lParam)].path;
+		} else {
+			g.selRow = -1;
+			g.selPath.clear();
+		}
+		update_details();
 	}
 
 	LRESULT on_notify(NMHDR* nh)
@@ -2017,31 +2920,175 @@ namespace
 		if (nh->idFrom != IDC_LIST) {
 			return 0;
 		}
-		if (nh->code == LVN_ITEMCHANGING) {
-			const auto* nm = reinterpret_cast<NMLISTVIEW*>(nh);
-			// a tick on a row that cannot move is refused (state image 2 = checked)
-			if (!g.filling && (nm->uChanged & LVIF_STATE) && ((nm->uNewState & LVIS_STATEIMAGEMASK) == INDEXTOSTATEIMAGEMASK(2)) &&
-				nm->lParam >= 0 && static_cast<std::size_t>(nm->lParam) < g.rows.size() && !g.rows[static_cast<std::size_t>(nm->lParam)].canMove) {
+		switch (nh->code) {
+		case NM_CUSTOMDRAW: return list_custom_draw(reinterpret_cast<NMLVCUSTOMDRAW*>(nh));
+		case LVN_ITEMCHANGING:
+			{
+				const auto* nm = reinterpret_cast<NMLISTVIEW*>(nh);
+				// a row that cannot move has no tick box, and its state cannot be changed
+				if (!g.filling && (nm->uChanged & LVIF_STATE) && ((nm->uNewState ^ nm->uOldState) & LVIS_STATEIMAGEMASK) && row_ok(nm->lParam) &&
+					!g.rows[static_cast<std::size_t>(nm->lParam)].canMove) {
+					return TRUE;
+				}
+				break;
+			}
+		case LVN_ITEMCHANGED:
+			{
+				const auto* nm = reinterpret_cast<NMLISTVIEW*>(nh);
+				if (g.filling || !(nm->uChanged & LVIF_STATE) || !row_ok(nm->lParam)) {
+					break;
+				}
+				Row& r = g.rows[static_cast<std::size_t>(nm->lParam)];
+				if ((nm->uNewState ^ nm->uOldState) & LVIS_STATEIMAGEMASK) {
+					r.ticked = r.canMove && (nm->uNewState & LVIS_STATEIMAGEMASK) == INDEXTOSTATEIMAGEMASK(2);
+					ListView_RedrawItems(C(IDC_LIST), nm->iItem, nm->iItem);
+					update_buttons();
+					if (g.selRow == static_cast<int>(nm->lParam)) {
+						update_details();
+					}
+				}
+				if ((nm->uNewState & LVIS_SELECTED) && !(nm->uOldState & LVIS_SELECTED)) {
+					select_row_details(nm->iItem);
+				} else if (!(nm->uNewState & LVIS_SELECTED) && (nm->uOldState & LVIS_SELECTED) && ListView_GetSelectedCount(C(IDC_LIST)) == 0) {
+					select_row_details(-1);
+				}
+				break;
+			}
+		case LVN_GETINFOTIPW:
+			{
+				auto*   tip = reinterpret_cast<NMLVGETINFOTIPW*>(nh);
+				LVITEMW it{};
+				it.mask = LVIF_PARAM;
+				it.iItem = tip->iItem;
+				ListView_GetItem(C(IDC_LIST), &it);
+				if (row_ok(it.lParam)) {
+					const Row&         r = g.rows[static_cast<std::size_t>(it.lParam)];
+					const std::wstring t = r.path + L"\n" + status_text(r) + L"\nBridge: " + widen(r.res.target.why);
+					wcsncpy_s(tip->pszText, tip->cchTextMax, t.c_str(), _TRUNCATE);
+				}
+				break;
+			}
+		case LVN_COLUMNCLICK:
+			{
+				const int col = reinterpret_cast<NMLISTVIEW*>(nh)->iSubItem;
+				g.sortAsc = col == g.sortCol ? !g.sortAsc : true;
+				g.sortCol = col;
+				update_sort_arrows();
+				fill_list();
+				break;
+			}
+		case LVN_GETEMPTYMARKUP:
+			{
+				auto*          em = reinterpret_cast<NMLVEMPTYMARKUP*>(nh);
+				const wchar_t* t = !g.scanned       ? L"Pick your setup above and press Scan."
+				                   : g.rows.empty() ? L"No SKSE plugin DLLs were found in this setup."
+				                                    : L"Nothing to show here. Choose \"All plugins the game uses\" under Show, or clear the filter.";
+				em->dwFlags = EMF_CENTERED;
+				wcsncpy_s(em->szMarkup, std::size(em->szMarkup), t, _TRUNCATE);
 				return TRUE;
-			}
-		} else if (nh->code == LVN_ITEMCHANGED) {
-			const auto* nm = reinterpret_cast<NMLISTVIEW*>(nh);
-			if (!g.filling && (nm->uChanged & LVIF_STATE) && ((nm->uNewState ^ nm->uOldState) & LVIS_STATEIMAGEMASK)) {
-				update_buttons();
-			}
-		} else if (nh->code == LVN_GETINFOTIPW) {
-			auto*   tip = reinterpret_cast<NMLVGETINFOTIPW*>(nh);
-			LVITEMW it{};
-			it.mask = LVIF_PARAM;
-			it.iItem = tip->iItem;
-			ListView_GetItem(C(IDC_LIST), &it);
-			if (it.lParam >= 0 && static_cast<std::size_t>(it.lParam) < g.rows.size()) {
-				const Row&         r = g.rows[static_cast<std::size_t>(it.lParam)];
-				const std::wstring t = r.path + L"\n" + status_text(r) + L"\nBridge: " + widen(r.res.target.why);
-				wcsncpy_s(tip->pszText, tip->cchTextMax, t.c_str(), _TRUNCATE);
 			}
 		}
 		return 0;
+	}
+
+	void copy_text(const std::wstring& s)
+	{
+		if (!OpenClipboard(g.wnd)) {
+			return;
+		}
+		EmptyClipboard();
+		const std::size_t bytes = (s.size() + 1) * sizeof(wchar_t);
+		if (const HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
+			if (void* p = GlobalLock(hg)) {
+				memcpy(p, s.c_str(), bytes);
+				GlobalUnlock(hg);
+				if (!SetClipboardData(CF_UNICODETEXT, hg)) {
+					GlobalFree(hg);
+				}
+			} else {
+				GlobalFree(hg);
+			}
+		}
+		CloseClipboard();
+	}
+
+	void list_context_menu(LPARAM lp)
+	{
+		const HWND lv = C(IDC_LIST);
+		int        item = -1;
+		POINT      pt{ static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp)) };
+		if (lp == -1) {  // keyboard: the selected row
+			item = ListView_GetNextItem(lv, -1, LVNI_SELECTED);
+			RECT ir{};
+			if (item < 0 || !ListView_GetItemRect(lv, item, &ir, LVIR_LABEL)) {
+				return;
+			}
+			pt = { ir.left, ir.bottom };
+			ClientToScreen(lv, &pt);
+		} else {
+			LVHITTESTINFO ht{};
+			ht.pt = pt;
+			ScreenToClient(lv, &ht.pt);
+			item = ListView_HitTest(lv, &ht);
+		}
+		LVITEMW it{};
+		it.mask = LVIF_PARAM;
+		it.iItem = item;
+		if (item < 0 || !ListView_GetItem(lv, &it) || !row_ok(it.lParam)) {
+			return;
+		}
+		ListView_SetItemState(lv, item, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+		const Row&  r = g.rows[static_cast<std::size_t>(it.lParam)];
+		const HMENU m = CreatePopupMenu();
+		AppendMenuW(m, MF_STRING | (r.canMove ? 0u : MF_GRAYED), IDM_TOGGLE_TICK, r.ticked ? L"Untick" : L"Tick for Apply");
+		AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+		AppendMenuW(m, MF_STRING, IDM_OPEN_FOLDER, L"Open containing folder");
+		AppendMenuW(m, MF_STRING, IDM_COPY_PATH, L"Copy full path");
+		const int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, g.wnd, nullptr);
+		DestroyMenu(m);
+		if (cmd == IDM_TOGGLE_TICK && r.canMove) {
+			ListView_SetCheckState(lv, item, !r.ticked);
+		} else if (cmd == IDM_OPEN_FOLDER) {
+			const std::wstring args = L"/select,\"" + r.path + L"\"";
+			ShellExecuteW(g.wnd, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+		} else if (cmd == IDM_COPY_PATH) {
+			copy_text(r.path);
+		}
+	}
+
+	void toggle_log()
+	{
+		g.logShown = !g.logShown;
+		ShowWindow(C(IDC_LOG), g.logShown ? SW_SHOW : SW_HIDE);
+		SetWindowTextW(C(IDC_LOG_TOGGLE), g.logShown ? L"Hide log" : L"Show log");
+		layout();
+	}
+
+	void rescale(UINT dpi, const RECT* suggestedRect)
+	{
+		const UINT old = static_cast<UINT>(g.dpi);
+		if (dpi == old && !suggestedRect) {
+			return;
+		}
+		g.dpi = static_cast<int>(dpi);
+		apply_fonts();
+		const HWND lv = C(IDC_LIST);
+		for (int i = 0, n = Header_GetItemCount(ListView_GetHeader(lv)); i < n; ++i) {
+			ListView_SetColumnWidth(lv, i, MulDiv(ListView_GetColumnWidth(lv, i), static_cast<int>(dpi), static_cast<int>(old)));
+		}
+		// the tick box images are made for the DPI the list was created with: recreate them (ticks come back from the rows)
+		g.filling = true;  // the list resets every tick box here; the rows keep the ticks
+		ListView_SetExtendedListViewStyleEx(lv, LVS_EX_CHECKBOXES, 0);
+		ListView_SetExtendedListViewStyleEx(lv, LVS_EX_CHECKBOXES, LVS_EX_CHECKBOXES);
+		g.filling = false;
+		set_row_height();
+		SendMessageW(g.tip, TTM_SETMAXTIPWIDTH, 0, S(420));
+		if (suggestedRect) {
+			SetWindowPos(g.wnd, nullptr, suggestedRect->left, suggestedRect->top, suggestedRect->right - suggestedRect->left,
+				suggestedRect->bottom - suggestedRect->top, SWP_NOZORDER | SWP_NOACTIVATE);
+		}
+		fill_list();
+		layout();
 	}
 
 	LRESULT CALLBACK wnd_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
@@ -2051,18 +3098,102 @@ namespace
 			g.wnd = w;
 			create_controls();
 			layout();
+			update_details();
+			update_summary();
+			update_buttons();
 			return 0;
 		case WM_SIZE:
 			layout();
 			return 0;
 		case WM_GETMINMAXINFO:
-			reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = { S(860), S(620) };
+			{
+				// never larger than the monitor's work area (small laptop screens at 125-150 %)
+				MONITORINFO mi{};
+				mi.cbSize = sizeof(mi);
+				LONG maxW = S(900), maxH = S(600);
+				if (GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mi)) {
+					maxW = mi.rcWork.right - mi.rcWork.left;
+					maxH = mi.rcWork.bottom - mi.rcWork.top;
+				}
+				reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = { std::min<LONG>(S(900), maxW), std::min<LONG>(S(600), maxH) };
+				return 0;
+			}
+		case WM_DPICHANGED:
+			rescale(HIWORD(wp), reinterpret_cast<const RECT*>(lp));
 			return 0;
+		case WM_SETTINGCHANGE:
+		case WM_SYSCOLORCHANGE:
+		case WM_THEMECHANGED:
+			g.theme = ui::make_theme();
+			make_brushes();
+			if (msg == WM_SETTINGCHANGE && wp == SPI_SETNONCLIENTMETRICS) {
+				apply_fonts();
+			}
+			if (msg == WM_SYSCOLORCHANGE) {
+				SendMessageW(C(IDC_LIST), WM_SYSCOLORCHANGE, 0, 0);
+			}
+			layout();
+			return 0;
+		case WM_ERASEBKGND:
+			paint_background(reinterpret_cast<HDC>(wp));
+			return 1;
+		case WM_PRINTCLIENT:  // themed controls ask for the background behind them
+			paint_background(reinterpret_cast<HDC>(wp));
+			return 0;
+		case WM_PAINT:
+			{
+				PAINTSTRUCT ps;
+				BeginPaint(w, &ps);
+				EndPaint(w, &ps);
+				return 0;
+			}
+		case WM_CTLCOLORSTATIC:
+			{
+				const HDC  dc = reinterpret_cast<HDC>(wp);
+				const int  id = GetDlgCtrlID(reinterpret_cast<HWND>(lp));
+				const bool band = in_band(id);
+				if (id == IDC_DET_BADGE && g.selRow >= 0 && static_cast<std::size_t>(g.selRow) < g.rows.size()) {
+					const auto t = ui::tone(g.theme, cat_info(category(g.rows[static_cast<std::size_t>(g.selRow)])).tone);
+					if (g.brBadge) {
+						DeleteObject(g.brBadge);
+					}
+					g.brBadge = CreateSolidBrush(t.bg);
+					SetBkColor(dc, t.bg);
+					SetTextColor(dc, t.text);
+					return reinterpret_cast<LRESULT>(g.brBadge);
+				}
+				SetBkColor(dc, band ? g.theme.band : g.theme.window);
+				SetTextColor(dc, id == IDC_HINT || id == IDC_SUBTITLE || id == IDC_UNDOINFO || id == IDC_SUMMARY ? g.theme.subtle : g.theme.text);
+				return reinterpret_cast<LRESULT>(band ? g.brBand : g.brWindow);
+			}
+		case WM_CTLCOLORBTN:
+			return reinterpret_cast<LRESULT>(in_band(GetDlgCtrlID(reinterpret_cast<HWND>(lp))) ? g.brBand : g.brWindow);
+		case WM_DRAWITEM:
+			{
+				const auto* d = reinterpret_cast<const DRAWITEMSTRUCT*>(lp);
+				if (d->CtlID == IDC_BANNER) {
+					ui::draw_banner(d->hDC, d->rcItem, g.theme, g.banner.tone, g.banner.icon, g.banner.text, g.fonts.body, static_cast<UINT>(g.dpi));
+				} else if (d->CtlID == IDC_SCAN) {
+					ui::draw_button(*d, g.theme, g.fonts.body, !g.scanned, g.theme.band, static_cast<UINT>(g.dpi));
+				} else if (d->CtlID == IDC_APPLY) {
+					ui::draw_button(*d, g.theme, g.fonts.bold, true, g.theme.window, static_cast<UINT>(g.dpi));
+				}
+				return TRUE;
+			}
 		case WM_NOTIFY:
 			return on_notify(reinterpret_cast<NMHDR*>(lp));
+		case WM_CONTEXTMENU:
+			if (reinterpret_cast<HWND>(wp) == C(IDC_LIST)) {
+				list_context_menu(lp);
+				return 0;
+			}
+			break;
 		case WM_TIMER:
 			if (wp == IDT_WAIT && g.waitProc && WaitForSingleObject(g.waitProc, 0) != WAIT_TIMEOUT) {
 				start_after_game();
+			} else if (wp == IDT_FILTER) {
+				KillTimer(w, IDT_FILTER);
+				fill_list();
 			}
 			return 0;
 		case WM_COMMAND:
@@ -2093,15 +3224,33 @@ namespace
 						status(L"Advice updated for Skyrim " + widen(pl::ver_short(chosen_game())) + L".");
 					}
 					break;
+				case IDC_SHOW:
+					if (code == CBN_SELCHANGE) {
+						fill_list();
+					}
+					break;
+				case IDC_FILTER:
+					if (code == EN_CHANGE) {
+						SetTimer(w, IDT_FILTER, 200, nullptr);
+					}
+					break;
 				case IDC_FIND: search_drives(); break;
 				case IDC_BROWSE: browse(); break;
-				case IDOK:  // Enter in the path box
-				case IDC_SCAN: do_scan(); break;
-				case IDC_SHOWALL: fill_list(true); break;
+				case IDOK:  // Enter: scans only from the folder box
+					if (GetFocus() == C(IDC_PATH)) {
+						g.doneNote.clear();
+						do_scan();
+					}
+					break;
+				case IDC_SCAN:
+					g.doneNote.clear();
+					do_scan();
+					break;
 				case IDC_TICK: tick_all(true); break;
 				case IDC_UNTICK: tick_all(false); break;
 				case IDC_APPLY: do_apply(); break;
 				case IDC_UNDO: do_undo(); break;
+				case IDC_LOG_TOGGLE: toggle_log(); break;
 				}
 				return 0;
 			}
@@ -2118,23 +3267,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show)
 	CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
 	INITCOMMONCONTROLSEX icc{};
 	icc.dwSize = sizeof(icc);
-	icc.dwICC = ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES;
+	icc.dwICC = ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES | ICC_BAR_CLASSES | ICC_TAB_CLASSES;
 	InitCommonControlsEx(&icc);
 	g.inst = inst;
-	{
-		const HDC dc = GetDC(nullptr);
-		g.dpi = GetDeviceCaps(dc, LOGPIXELSY);
-		ReleaseDC(nullptr, dc);
-	}
-	NONCLIENTMETRICSW ncm{};
-	ncm.cbSize = sizeof(ncm);
-	SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0);
-	g.font = CreateFontIndirectW(&ncm.lfMessageFont);
+	g.dpi = static_cast<int>(ui::dpi_of(nullptr));
+	g.theme = ui::make_theme();
+	make_brushes();
+	g.fonts = ui::make_fonts(static_cast<UINT>(g.dpi));
 	g.undoFile = join(known_folder(FOLDERID_LocalAppData), L"SKSE-Bridge-Mover\\moves.tsv");
 	g.underUsvfs = GetModuleHandleW(L"usvfs_x64.dll") != nullptr;
 
-	int    argc = 0;
-	LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+	int          argc = 0;
+	LPWSTR*      argv = CommandLineToArgvW(GetCommandLineW(), &argc);
 	std::wstring listPath;
 	for (int i = 1; argv && i + 1 < argc; ++i) {
 		if (!_wcsicmp(argv[i], L"--from-bridge")) {
@@ -2150,14 +3294,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show)
 	wc.lpfnWndProc = wnd_proc;
 	wc.hInstance = inst;
 	wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-	wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
+	wc.hbrBackground = nullptr;  // painted in WM_ERASEBKGND
 	wc.lpszClassName = L"SKSEBridgeMover";
 	wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
 	RegisterClassExW(&wc);
 	const std::wstring title = L"SKSE-Bridge Mover " + std::to_wstring(SKB_VERSION_MAJOR) + L"." + std::to_wstring(SKB_VERSION_MINOR) + L"." +
 	                           std::to_wstring(SKB_VERSION_PATCH);
-	const HWND w = CreateWindowExW(0, wc.lpszClassName, title.c_str(), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, S(1180), S(800), nullptr,
-		nullptr, inst, nullptr);
+	RECT work{};
+	SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+	const int width = std::min(S(1320), static_cast<int>(work.right - work.left));
+	const int height = std::min(S(900), static_cast<int>(work.bottom - work.top));
+	const HWND w = CreateWindowExW(0, wc.lpszClassName, title.c_str(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, width,
+		height, nullptr, nullptr, inst, nullptr);
+	rescale(ui::dpi_of(w), nullptr);  // the window may open on a monitor with another DPI than the system's
 	ShowWindow(w, show);
 	UpdateWindow(w);
 
@@ -2181,6 +3330,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show)
 		if (g.waitProc && WaitForSingleObject(g.waitProc, 0) == WAIT_TIMEOUT) {
 			status(L"Waiting for Skyrim to close...");
 			update_buttons();
+			update_banner();
 			SetTimer(w, IDT_WAIT, 300, nullptr);
 		} else {
 			start_after_game();
@@ -2192,18 +3342,31 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show)
 		set_mode(Mode::mo2);
 	}
 	update_undo();
+	update_banner();
 	if (g.underUsvfs) {
 		status(L"Started inside Mod Organizer's virtual file system: changes are disabled. Start SKSE-Bridge-Mover.exe from Explorer.");
 	}
 
 	MSG msg;
 	while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+		if (msg.message == WM_KEYDOWN && (msg.hwnd == w || IsChild(w, msg.hwnd))) {
+			const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+			if (msg.wParam == VK_F5) {
+				SendMessageW(w, WM_COMMAND, IDC_SCAN, 0);
+				continue;
+			}
+			if (ctrl && msg.wParam == 'F') {
+				SetFocus(C(IDC_FILTER));
+				SendMessageW(C(IDC_FILTER), EM_SETSEL, 0, -1);
+				continue;
+			}
+		}
 		if (!IsDialogMessageW(w, &msg)) {
 			TranslateMessage(&msg);
 			DispatchMessageW(&msg);
 		}
 	}
-	DeleteObject(g.font);
+	g.fonts.destroy();
 	CoUninitialize();
 	return 0;
 }
