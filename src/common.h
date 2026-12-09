@@ -163,8 +163,12 @@ namespace bridge
 		bool                     strSkseRuntime{ false }; // "SKSE_RUNTIME"
 		bool                     strIddbShared{ false };  // "COMMONLIB_IDDB_OFFSETS_" (commonlib-shared / libxse)
 		// CommonLibSSE-NG with the REL/IDDB.h loader (REL::report_unsupported_format), which reads the 1.7 (format 5)
-		// Address Library. Older NG has the single REL/Relocation.h and cannot (DynamicStealingBlockingSKSE, Bruiser).
+		// Address Library.
 		bool strNewRel{ false };
+		// "REL/Relocation.h": the source file name std::source_location embeds for loader errors in older NG, Ryan's
+		// CommonLibSSE and forks. Not proof of the old loader: MCM Helper 1.6.3 (a V5 build for 1.7) still has it. Logged, and
+		// it makes the loader "unknown" when it occurs together with strNewRel.
+		bool strOldRel{ false };
 
 		[[nodiscard]] bool        imports_fn(std::string_view fn) const;
 		[[nodiscard]] const char* lineage() const;  // "A", "B" or "unknown"

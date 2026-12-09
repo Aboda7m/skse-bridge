@@ -25,3 +25,5 @@ ${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -o "$here/build/idscan_test" "$
 "$here/build/idscan_test"
 ${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -o "$here/build/placement_test" "$here/placement_test.cpp" "$here/../src/placement.cpp" "$here/../src/loadrules.cpp"
 "$here/build/placement_test"
+${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -o "$here/build/mover_test" "$here/mover_test.cpp" "$here/../tools/mover/mo2.cpp" "$here/../tools/mover/vfs.cpp"
+"$here/build/mover_test"

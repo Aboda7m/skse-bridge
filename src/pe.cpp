@@ -251,6 +251,7 @@ namespace bridge
 		r.strSkseRuntime = contains_text(d, "SKSE_RUNTIME");
 		r.strIddbShared = contains_text(d, "COMMONLIB_IDDB_OFFSETS_");
 		r.strNewRel = contains_text(d, "report_unsupported_format") || contains_text(d, "REL/IDDB.h") || contains_text(d, "REL\\IDDB.h");
+		r.strOldRel = contains_text(d, "REL/Relocation.h") || contains_text(d, "REL\\Relocation.h");
 		r.ok = true;
 		return r;
 	}
@@ -284,6 +285,7 @@ namespace bridge
 		f.ngImports = r.imports_fn("GetFileVersionInfoW") && r.imports_fn("VerQueryValueW") && r.imports_fn("OpenFileMappingW");
 		f.iddbShared = r.strIddbShared;
 		f.newRel = r.strNewRel;
+		f.oldRel = r.strOldRel;
 		return f;
 	}
 
@@ -353,9 +355,10 @@ namespace bridge
 			}
 			logf("  import %s (%zu): %s", imp.dll.c_str(), imp.names.size(), line.c_str());
 		}
-		logf("  strings: CommonLibSSEOffsets=%d versionlib-=%d Plugins/version-=%d SKSE_RUNTIME=%d COMMONLIB_IDDB_OFFSETS_=%d REL/IDDB=%d",
+		logf("  strings: CommonLibSSEOffsets=%d versionlib-=%d Plugins/version-=%d SKSE_RUNTIME=%d COMMONLIB_IDDB_OFFSETS_=%d REL/IDDB=%d "
+			 "REL/Relocation=%d",
 			r.strOffsetsMap ? 1 : 0, r.strVersionlib ? 1 : 0, r.strVersionSE ? 1 : 0, r.strSkseRuntime ? 1 : 0, r.strIddbShared ? 1 : 0,
-			r.strNewRel ? 1 : 0);
+			r.strNewRel ? 1 : 0, r.strOldRel ? 1 : 0);
 		logf("  lineage: Case %s (string heuristic)", r.lineage());
 	}
 

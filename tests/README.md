@@ -45,3 +45,9 @@ the call a 1.6.1170 plugin hooks at +0x282 is at +0x268 in 1.7.104; +0x282 is in
   StructsPost629, version lists, xseMinimum), the bridge's target per DLL, and which folder each kind of DLL belongs in
   on 1.6.640, 1.6.1170, 1.7.99 and 1.7.104 (old CommonLib builds as InputManager and Bruiser, SlaveTatsNG's V5 flags,
   1.7-only and 1.6.1170-only builds, commonlib-shared, SKSE-Bridge itself, pre-AE and non-plugin DLLs).
+- `mover_test.cpp`: the Mover's MO2 and file logic (`tools/mover/mo2.cpp`, `tools/mover/vfs.cpp`): ModOrganizer.ini as MO2
+  reads it (selected_profile, base/mod/overwrite/profiles directories, %BASE_DIR%, QSettings escapes), modlist.txt (first
+  line = highest priority, + - *), which physical copy the game uses (disabled mods, overridden copies, overwrite first,
+  unlisted folders = ambiguous, Plugins and Legacy at once), move planning (overridden copies move along, a higher-priority
+  Legacy copy or a taken destination refuses the batch), all-or-nothing moves with rollback, and Undo that keeps what it
+  could not revert.

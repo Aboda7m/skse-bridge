@@ -36,6 +36,7 @@ namespace bridge::placement
 		bool        ngImports{ false };     // GetFileVersionInfoW + VerQueryValueW + OpenFileMappingW
 		bool        iddbShared{ false };    // "COMMONLIB_IDDB_OFFSETS_" (commonlib-shared / libxse)
 		bool        newRel{ false };        // CommonLibSSE-NG REL/IDDB.h loader: reads the 1.7 (format 5) library itself
+		bool        oldRel{ false };        // "REL/Relocation.h" in the DLL: a source-layout marker, not proof of the old loader
 	};
 
 	// SKSE's own compatibility check for this game (skse64 2.3.1 PluginManager::CheckPluginCompatibility; the

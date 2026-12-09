@@ -4,6 +4,8 @@
 // Works on Mod Organizer 2 mod folders, Vortex staging folders or the game's Data folder. Every change can be undone.
 // Started by SKSE-Bridge with --from-bridge <list>, it waits for the game to close and ticks what the bridge found.
 #include "../../src/common.h"
+#include "mo2.h"
+#include "vfs.h"
 
 #include <commctrl.h>
 #include <shlobj.h>
@@ -16,6 +18,8 @@
 
 using namespace bridge;
 namespace pl = bridge::placement;
+namespace vfs = mover::vfs;
+namespace mo2 = mover::mo2;
 
 namespace bridge
 {
@@ -332,12 +336,7 @@ namespace
 		raw
 	};
 
-	struct Source
-	{
-		std::wstring name;
-		std::wstring pluginsDir;
-	};
-
+	// One physical copy of a plugin DLL. Only the copy the game uses (exposed) is ever moved or ticked.
 	struct Row
 	{
 		std::wstring file, mod, path, built;
@@ -345,9 +344,13 @@ namespace
 		std::string  sha256;
 		pl::Facts    facts;
 		pl::Result   res;
+		int          copy{ -1 };          // index in g.state.copies
+		bool         exposed{ false };    // this is the copy the game uses for its path
+		bool         ambiguous{ false };  // which copy is used cannot be told
+		bool         twice{ false };      // the plugin is used from both SKSE\Plugins and Legacy
+		std::wstring used;                // "yes", "no: overridden by X", "no: mod disabled", "unknown"
 		bool         canMove{ false };
-		bool         conflict{ false };  // a file with this name is already where it would go
-		bool         flagged{ false };   // listed by SKSE-Bridge at game start
+		bool         flagged{ false };  // listed by SKSE-Bridge at game start
 	};
 
 	struct Instance
@@ -359,7 +362,7 @@ namespace
 	struct FromBridge
 	{
 		bool          on{ false };
-		std::uint32_t game{ 0 }, legacyRuntime{ 0 };
+		std::uint32_t game{ 0 }, legacyRuntime{ 0 }, skse{ 0 };
 		DWORD         pid{ 0 };
 		std::wstring  bridgeDll, gameDir;
 		struct Item
@@ -392,8 +395,15 @@ namespace
 		std::wstring            detectedGameFrom;
 		std::uint32_t           legacyRuntime{ pl::pack(1, 6, 1170) };
 		bool                    force{ false };
-		std::wstring            bridgeMod;  // where SKSE-Bridge.dll was seen in the last scan
+		std::wstring            bridgeMod;  // the mod whose SKSE-Bridge.dll the game uses
 		bool                    scanned{ false };
+		vfs::State              state;          // every plugin DLL copy of the scanned setup
+		std::vector<std::wstring> setupProblems;  // while not empty, nothing is moved
+		Mode                    scannedMode{ Mode::mo2 };
+		std::wstring            scannedPath;
+		std::uint32_t           skse{ 0 };  // installed SKSE, packed; 0 = not found (xseMinimum not checked)
+		std::wstring            skseFrom;
+		bool                    legacyDirOk{ true };
 		bool                    underUsvfs{ false };
 		FromBridge              fb;
 		HANDLE                  waitProc{};
@@ -673,42 +683,6 @@ namespace
 		return out;
 	}
 
-	struct Mo2Dirs
-	{
-		std::wstring mods, overwrite, gamePath;
-	};
-
-	bool resolve_mo2(const std::wstring& input, Mo2Dirs& r)
-	{
-		const std::wstring p = no_slash(input);
-		if (p.empty() || !is_dir(p)) {
-			return false;
-		}
-		const std::wstring ini = join(p, L"ModOrganizer.ini");
-		if (is_file(ini)) {
-			std::wstring base = clean_ini_path(read_ini(ini, L"Settings", L"base_directory"));
-			if (base.empty()) {
-				base = p;
-			}
-			r.mods = clean_ini_path(read_ini(ini, L"Settings", L"mod_directory"));
-			r.mods = r.mods.empty() ? join(base, L"mods") : replace_all(r.mods, L"%BASE_DIR%", base);
-			r.overwrite = clean_ini_path(read_ini(ini, L"Settings", L"overwrite_directory"));
-			r.overwrite = r.overwrite.empty() ? join(base, L"overwrite") : replace_all(r.overwrite, L"%BASE_DIR%", base);
-			r.gamePath = clean_ini_path(read_ini(ini, L"General", L"gamePath"));
-		} else if (lower(leaf_of(p)) == L"mods") {
-			r.mods = p;
-			r.overwrite = join(parent_of(p), L"overwrite");
-			const std::wstring pini = join(parent_of(p), L"ModOrganizer.ini");
-			if (is_file(pini)) {
-				r.gamePath = clean_ini_path(read_ini(pini, L"General", L"gamePath"));
-			}
-		} else if (is_dir(join(p, L"mods"))) {
-			r.mods = join(p, L"mods");
-			r.overwrite = join(p, L"overwrite");
-		}
-		return !r.mods.empty() && is_dir(r.mods);
-	}
-
 	// ---------------------------------------------------------------- game version
 	void fill_games()
 	{
@@ -757,22 +731,25 @@ namespace
 	// ---------------------------------------------------------------- list and classification
 	void classify(Row& r, std::uint32_t game)
 	{
-		r.res = pl::place(r.facts, game ? game : pl::pack(1, 7, 104), g.legacyRuntime, r.inLegacy, g.force);
+		r.res = pl::place(r.facts, game ? game : pl::pack(1, 7, 104), g.legacyRuntime, r.inLegacy, g.force, g.skse);
 		if (!game) {
 			r.res.text = "(game version not picked, 1.7.104 assumed) " + r.res.text;
 		}
-		// Anything in a Legacy folder can go back; from the normal folder only what the bridge can run.
-		r.canMove = !r.conflict && (r.inLegacy || r.res.advice == pl::Advice::toLegacy);
+		// Only the copy the game uses can move, and only when the setup is understood. From the normal folder only what
+		// the bridge can run; anything in Legacy can go back. vfs::plan checks the move itself before anything happens.
+		r.canMove = r.exposed && !r.ambiguous && g.setupProblems.empty() && (r.inLegacy || r.res.advice == pl::Advice::toLegacy);
 	}
 
 	bool visible(const Row& r)
 	{
-		if (r.inLegacy) {
-			return true;  // everything in a Legacy folder is listed, so any of it can be moved back
-		}
 		const bool all = SendMessageW(C(IDC_SHOWALL), BM_GETCHECK, 0, 0) == BST_CHECKED;
-		return r.res.advice == pl::Advice::toLegacy || r.res.advice == pl::Advice::unsupported || r.flagged ||
-		       (all && r.res.advice != pl::Advice::none);
+		if (!r.exposed) {
+			return all;  // overridden, disabled or unknown copies: only on request
+		}
+		if (r.inLegacy || r.twice || r.flagged) {
+			return true;
+		}
+		return r.res.advice == pl::Advice::toLegacy || r.res.advice == pl::Advice::unsupported || (all && r.res.advice != pl::Advice::none);
 	}
 
 	bool suggested(const Row& r)
@@ -783,7 +760,7 @@ namespace
 	std::wstring change_text(const Row& r)
 	{
 		if (!r.canMove) {
-			return r.conflict ? L"(name taken)" : L"";
+			return L"";
 		}
 		return r.inLegacy ? L"→ Plugins" : L"→ Legacy";
 	}
@@ -791,8 +768,11 @@ namespace
 	std::wstring status_text(const Row& r)
 	{
 		std::wstring s = widen(r.res.text);
-		if (r.conflict) {
-			s = L"Cannot move: a file with this name is already in the other folder. " + s;
+		if (!r.exposed) {
+			s = L"[not used by the game: " + r.used + L"] " + s;
+		}
+		if (r.twice) {
+			s = L"[used from both SKSE\\Plugins and Legacy: loaded twice] " + s;
 		}
 		if (r.flagged) {
 			s = L"[found by SKSE-Bridge] " + s;
@@ -802,20 +782,20 @@ namespace
 
 	void update_buttons()
 	{
-		int checked = 0;
+		int        checked = 0;
 		const HWND lv = C(IDC_LIST);
 		for (int i = 0, n = ListView_GetItemCount(lv); i < n; ++i) {
 			checked += ListView_GetCheckState(lv, i) ? 1 : 0;
 		}
 		const bool waiting = g.waitProc != nullptr;
-		EnableWindow(C(IDC_APPLY), checked > 0 && !g.underUsvfs && !waiting);
+		EnableWindow(C(IDC_APPLY), checked > 0 && !g.underUsvfs && !waiting && g.setupProblems.empty());
 		std::wstring label = checked ? L"Apply " + std::to_wstring(checked) + L" change(s)" : L"Apply ticked changes";
 		SetWindowTextW(C(IDC_APPLY), label.c_str());
 	}
 
 	void fill_list(bool keepChecks)
 	{
-		const HWND        lv = C(IDC_LIST);
+		const HWND             lv = C(IDC_LIST);
 		std::set<std::wstring> wasChecked;
 		if (keepChecks) {
 			for (int i = 0, n = ListView_GetItemCount(lv); i < n; ++i) {
@@ -831,7 +811,7 @@ namespace
 		g.filling = true;
 		SendMessageW(lv, WM_SETREDRAW, FALSE, 0);
 		ListView_DeleteAllItems(lv);
-		int idx = 0, nTo = 0, nBack = 0;
+		int idx = 0;
 		for (std::size_t i = 0; i < g.rows.size(); ++i) {
 			const Row& r = g.rows[i];
 			if (!visible(r)) {
@@ -843,23 +823,19 @@ namespace
 			std::wstring ch = change_text(r);
 			it.pszText = ch.data();
 			it.lParam = static_cast<LPARAM>(i);
-			const int at = ListView_InsertItem(lv, &it);
-			std::wstring cols[] = { r.file, r.mod, r.inLegacy ? L"Legacy" : L"Plugins", r.built, status_text(r) };
-			for (int k = 0; k < 5; ++k) {
+			const int    at = ListView_InsertItem(lv, &it);
+			std::wstring cols[] = { r.file, r.mod, r.inLegacy ? L"Legacy" : L"Plugins", r.used, r.built, status_text(r) };
+			for (int k = 0; k < 6; ++k) {
 				ListView_SetItemText(lv, at, k + 1, cols[k].data());
 			}
 			const bool tick = keepChecks ? wasChecked.count(lower(r.path)) > 0 && r.canMove : suggested(r);
 			ListView_SetCheckState(lv, at, tick);
-			nTo += !r.inLegacy && r.res.advice == pl::Advice::toLegacy;
-			nBack += r.inLegacy && r.res.advice == pl::Advice::toPlugins && r.res.strong;
 			++idx;
 		}
 		SendMessageW(lv, WM_SETREDRAW, TRUE, 0);
 		InvalidateRect(lv, nullptr, TRUE);
 		g.filling = false;
 		update_buttons();
-		(void)nTo;
-		(void)nBack;
 	}
 
 	void reclassify()
@@ -872,73 +848,414 @@ namespace
 	}
 
 	// ---------------------------------------------------------------- scanning
-	void read_bridge_ini(const std::wstring& pluginsDir)
+	bool read_text(const std::wstring& path, std::wstring& out)
 	{
-		const std::wstring ini = join(pluginsDir, L"LegacyHost.ini");
-		if (!is_file(ini)) {
+		std::vector<std::uint8_t> b;
+		std::string               err;
+		if (!read_file(path, b, err)) {
+			return false;
+		}
+		out = widen(std::string_view(reinterpret_cast<const char*>(b.data()), b.size()));
+		return true;
+	}
+
+	struct Mo2Setup
+	{
+		std::wstring ini;
+		mo2::Config  cfg;
+	};
+
+	// The ModOrganizer.ini for a picked folder: the instance folder itself, the parent of a "mods" folder, or a detected
+	// instance whose mod_directory is the picked folder (global instances keep their ini under LocalAppData).
+	bool find_mo2(const std::wstring& input, Mo2Setup& s)
+	{
+		const std::wstring        p = no_slash(input);
+		std::vector<std::wstring> inis{ join(p, L"ModOrganizer.ini") };
+		if (lower(leaf_of(p)) == L"mods") {
+			inis.push_back(join(parent_of(p), L"ModOrganizer.ini"));
+		}
+		for (const auto& ini : inis) {
+			std::wstring text;
+			if (is_file(ini) && read_text(ini, text)) {
+				s.ini = ini;
+				s.cfg = mo2::parse_config(text, parent_of(ini));
+				return true;
+			}
+		}
+		for (const auto& [k, inst] : g.mo2) {
+			const auto   ini = join(inst.path, L"ModOrganizer.ini");
+			std::wstring text;
+			if (!read_text(ini, text)) {
+				continue;
+			}
+			const auto cfg = mo2::parse_config(text, inst.path);
+			if (lower(cfg.mods) == lower(p)) {
+				s.ini = ini;
+				s.cfg = cfg;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool same_file(const std::wstring& a, const std::wstring& b)
+	{
+		auto id = [](const std::wstring& p, BY_HANDLE_FILE_INFORMATION& fi) {
+			const HANDLE h = CreateFileW(p.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+				FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+			if (h == INVALID_HANDLE_VALUE) {
+				return false;
+			}
+			const BOOL ok = GetFileInformationByHandle(h, &fi);
+			CloseHandle(h);
+			return ok != FALSE;
+		};
+		BY_HANDLE_FILE_INFORMATION x{}, y{};
+		return id(a, x) && id(b, y) && x.dwVolumeSerialNumber == y.dwVolumeSerialNumber && x.nFileIndexHigh == y.nFileIndexHigh &&
+		       x.nFileIndexLow == y.nFileIndexLow;
+	}
+
+	bool ends_with_dll(const std::wstring& f)
+	{
+		const auto l = lower(f);
+		return l.size() > 4 && l.compare(l.size() - 4, 4, L".dll") == 0;  // not X.dll.mohidden (MO2's hidden files)
+	}
+
+	// Plugin DLLs of one source (SKSE\Plugins and SKSE\Plugins\Legacy) into `st`, LegacyHost.ini into `ini`.
+	void add_copies(vfs::State& st, vfs::State& ini, std::size_t src, vfs::Status status, long long prio)
+	{
+		const auto& root = st.sources[src].root;
+		for (int pass = 0; pass < 2; ++pass) {
+			const std::wstring sub = pass ? L"SKSE\\Plugins\\Legacy" : L"SKSE\\Plugins";
+			for (const auto& f : list_dir(join(root, sub), false, L"*.dll")) {
+				if (ends_with_dll(f)) {
+					st.copies.push_back({ src, sub + L"\\" + f, status, prio });
+				}
+			}
+		}
+		if (is_file(join(root, L"SKSE\\Plugins\\LegacyHost.ini"))) {
+			ini.copies.push_back({ src, L"SKSE\\Plugins\\LegacyHost.ini", status, prio });
+		}
+	}
+
+	// MO2 mode: the source name of the game's own Data folder (the bottom layer of MO2's virtual Data folder)
+	const wchar_t* const kGameDataSource = L"(game Data folder)";
+
+	struct Setup
+	{
+		vfs::State                state;
+		vfs::State                ini;  // LegacyHost.ini copies, same sources
+		std::wstring              gameDir, gameFrom;
+		std::vector<std::wstring> problems;  // moves are refused while any is present
+		std::vector<std::wstring> notes;
+	};
+
+	bool build_mo2(const std::wstring& input, Setup& su, std::wstring& error)
+	{
+		Mo2Setup m;
+		if (!find_mo2(input, m)) {
+			error = L"No ModOrganizer.ini found for that folder. Pick the MO2 instance folder (the one with ModOrganizer.ini).";
+			return false;
+		}
+		const auto& c = m.cfg;
+		su.notes.push_back(L"MO2: " + m.ini + L"; mods " + c.mods + L"; overwrite " + c.overwrite + L"; profiles " + c.profiles);
+		if (!is_dir(c.mods)) {
+			error = L"The mods folder from ModOrganizer.ini does not exist: " + c.mods;
+			return false;
+		}
+		if (!c.gameName.empty() && lower(c.gameName).find(L"skyrim special") == std::wstring::npos) {
+			su.problems.push_back(L"This MO2 instance is for " + c.gameName + L", not Skyrim Special Edition.");
+		}
+		std::wstring profile = c.profile;
+		if (profile.empty()) {
+			const auto dirs = list_dir(c.profiles, true);
+			if (dirs.size() == 1) {
+				profile = dirs.front();
+				su.notes.push_back(L"ModOrganizer.ini names no profile; using the only one, " + profile + L".");
+			} else {
+				su.problems.push_back(L"ModOrganizer.ini names no selected profile, so it cannot be told which mods are enabled.");
+			}
+		}
+		std::vector<mo2::Entry> entries;
+		if (!profile.empty()) {
+			const std::wstring list = join(join(c.profiles, profile), L"modlist.txt");
+			std::wstring       text;
+			if (read_text(list, text)) {
+				entries = mo2::parse_modlist(text);
+				su.notes.push_back(L"Profile " + profile + L": " + list + L" (" + std::to_wstring(entries.size()) + L" entries).");
+			} else {
+				su.problems.push_back(L"The profile's mod list was not found: " + list);
+			}
+		}
+		std::set<std::wstring> listed;
+		const long long        n = static_cast<long long>(entries.size());
+		for (long long i = 0; i < n; ++i) {
+			const auto& e = entries[static_cast<std::size_t>(i)];
+			if (e.foreign) {
+				continue;
+			}
+			listed.insert(lower(e.name));
+			const std::wstring root = join(c.mods, e.name);
+			if (!is_dir(root)) {
+				continue;
+			}
+			su.state.sources.push_back({ e.name, root });
+			su.ini.sources = su.state.sources;
+			add_copies(su.state, su.ini, su.state.sources.size() - 1, e.enabled ? vfs::Status::enabled : vfs::Status::disabled, n - i);
+		}
+		std::size_t unlisted = 0;
+		for (const auto& d : list_dir(c.mods, true)) {
+			if (listed.count(lower(d))) {
+				continue;
+			}
+			su.state.sources.push_back({ d, join(c.mods, d) });
+			su.ini.sources = su.state.sources;
+			const auto before = su.state.copies.size();
+			add_copies(su.state, su.ini, su.state.sources.size() - 1, vfs::Status::unknown, 0);
+			unlisted += su.state.copies.size() > before;
+		}
+		if (unlisted) {
+			su.notes.push_back(std::to_wstring(unlisted) + L" mod folder(s) with plugin DLLs are not in the profile's mod list: their DLLs are "
+			                                               L"treated as unknown, and nothing with the same name is moved.");
+		}
+		// MO2's virtual Data folder is layered on the real one: files in the game's own Data folder are seen unless a mod
+		// has the same path. Without them a move could uncover an older copy there, or miss a plugin served twice.
+		const std::wstring gameData = c.gamePath.empty() ? std::wstring() : join(c.gamePath, L"Data");
+		if (gameData.empty() || !is_dir(gameData)) {
+			su.problems.push_back(L"The game folder from ModOrganizer.ini (gamePath) was not found, so DLLs in the game's own Data folder, which MO2 "
+			                      L"also serves, cannot be checked.");
+		} else {
+			su.state.sources.push_back({ kGameDataSource, gameData });
+			su.ini.sources = su.state.sources;
+			add_copies(su.state, su.ini, su.state.sources.size() - 1, vfs::Status::enabled, -1);  // below every mod
+		}
+		if (is_dir(c.overwrite)) {
+			su.state.sources.push_back({ L"(overwrite)", c.overwrite });
+			su.ini.sources = su.state.sources;
+			add_copies(su.state, su.ini, su.state.sources.size() - 1, vfs::Status::enabled, n + 1);
+		}
+		su.gameDir = c.gamePath;
+		su.gameFrom = L"ModOrganizer.ini gamePath";
+		return true;
+	}
+
+	bool build_raw(const std::wstring& input, Setup& su, std::wstring& error)
+	{
+		std::wstring root;
+		for (const auto& cand : { join(input, L"Data"), input }) {
+			if (is_dir(join(cand, L"SKSE\\Plugins"))) {
+				root = cand;
+				break;
+			}
+		}
+		if (root.empty()) {
+			error = L"No Data\\SKSE\\Plugins folder found there. Pick your Skyrim Special Edition folder.";
+			return false;
+		}
+		su.state.sources.push_back({ L"(Skyrim Data folder)", root });
+		su.ini.sources = su.state.sources;
+		add_copies(su.state, su.ini, 0, vfs::Status::enabled, 0);
+		if (!list_dir(root, false, L"vortex.deployment*").empty()) {
+			su.problems.push_back(L"This Data folder is deployed by Vortex (vortex.deployment file found): use Vortex mode, or Vortex's next "
+			                      L"deployment would undo or duplicate the moves.");
+		}
+		su.gameDir = lower(leaf_of(root)) == L"data" ? parent_of(root) : input;
+		su.gameFrom = L"game folder";
+		return true;
+	}
+
+	bool build_vortex(const std::wstring& input, Setup& su, std::wstring& error)
+	{
+		const auto mods = list_dir(input, true);
+		if (mods.empty()) {
+			error = L"No mod folders in there. Pick Vortex's staging folder for Skyrim SE.";
+			return false;
+		}
+		std::wstring gameDir = g.fb.on ? no_slash(g.fb.gameDir) : std::wstring();
+		if (gameDir.empty()) {
+			const auto dirs = skyrim_dirs();
+			gameDir = dirs.empty() ? std::wstring() : dirs.front();
+		}
+		const std::wstring data = join(gameDir, L"Data");
+		// Which copy is deployed is read from the game's Data folder (Vortex deploys hard links or symlinks to the staging
+		// files). Any other copy may be deployed after the next deployment, so it makes the path ambiguous.
+		for (const auto& m : mods) {
+			su.state.sources.push_back({ m, join(input, m) });
+			su.ini.sources = su.state.sources;
+			add_copies(su.state, su.ini, su.state.sources.size() - 1, vfs::Status::unknown, 0);
+		}
+		if (gameDir.empty() || !is_dir(data)) {
+			su.problems.push_back(L"The game folder was not found, so it cannot be told which copies Vortex deployed.");
+		} else {
+			std::set<std::wstring> matched;
+			for (auto* st : { &su.state, &su.ini }) {
+				for (auto& c : st->copies) {
+					if (same_file(vfs::physical(*st, c), join(data, c.rel))) {
+						c.status = vfs::Status::enabled;
+						c.priority = 1;
+						matched.insert(lower(c.rel));
+					}
+				}
+			}
+			su.state.sources.push_back({ L"(game Data folder, not from this staging folder)", data });
+			su.ini.sources = su.state.sources;
+			vfs::State dataSt, dataIni;
+			dataSt.sources = su.state.sources;
+			add_copies(dataSt, dataIni, su.state.sources.size() - 1, vfs::Status::unknown, 0);
+			for (const auto& c : dataSt.copies) {
+				if (!matched.count(lower(c.rel))) {
+					su.state.copies.push_back(c);  // in Data but not from this staging folder: ambiguous
+				}
+			}
+			su.notes.push_back(L"Vortex: a plugin is moved only when its single copy in the staging folder is the deployed one. Deploy in Vortex "
+			                   L"afterwards.");
+		}
+		su.gameDir = gameDir;
+		su.gameFrom = g.fb.on ? L"reported by SKSE-Bridge" : L"Steam install";
+		return true;
+	}
+
+	bool build_setup(Mode mode, const std::wstring& input, Setup& su, std::wstring& error)
+	{
+		switch (mode) {
+		case Mode::mo2: return build_mo2(input, su, error);
+		case Mode::vortex: return build_vortex(input, su, error);
+		case Mode::raw: return build_raw(input, su, error);
+		}
+		return false;
+	}
+
+	// Detects a stale scan: the copies, their state and priority.
+	std::wstring fingerprint(const vfs::State& s)
+	{
+		std::vector<std::wstring> v;
+		for (const auto& c : s.copies) {
+			v.push_back(lower(vfs::physical(s, c)) + L"|" + std::to_wstring(static_cast<int>(c.status)) + L"|" + std::to_wstring(c.priority));
+		}
+		std::sort(v.begin(), v.end());
+		std::wstring out;
+		for (const auto& x : v) {
+			out += x + L"\n";
+		}
+		return out;
+	}
+
+	// SKSE's own version, from skse64_<game version>.dll in the game folder: its file version 0.2.3.1 is SKSE 2.3.1, packed
+	// as SKSE packs it (major << 24 | minor << 16 | build << 4).
+	std::uint32_t skse_version_in(const std::wstring& gameDir, std::uint32_t game, std::wstring& from)
+	{
+		std::vector<std::wstring> cands;
+		if (game) {
+			const std::wstring v = widen(pl::ver_short(game));
+			std::wstring       u = v;
+			std::replace(u.begin(), u.end(), L'.', L'_');
+			cands.push_back(join(gameDir, L"skse64_" + u + L".dll"));
+		}
+		const auto any = list_dir(gameDir, false, L"skse64_*.dll");
+		if (any.size() == 1) {
+			cands.push_back(join(gameDir, any.front()));
+		}
+		for (const auto& c : cands) {
+			DWORD h = 0;
+			const DWORD size = c.empty() ? 0 : GetFileVersionInfoSizeW(c.c_str(), &h);
+			if (!size) {
+				continue;
+			}
+			std::vector<std::uint8_t> b(size);
+			VS_FIXEDFILEINFO*         fi = nullptr;
+			UINT                      len = 0;
+			if (GetFileVersionInfoW(c.c_str(), 0, size, b.data()) && VerQueryValueW(b.data(), L"\\", reinterpret_cast<void**>(&fi), &len) && fi) {
+				from = c;
+				return pl::pack(LOWORD(fi->dwFileVersionMS), HIWORD(fi->dwFileVersionLS), LOWORD(fi->dwFileVersionLS));
+			}
+		}
+		return 0;
+	}
+
+	void apply_bridge_ini(const Setup& su)
+	{
+		g.legacyRuntime = pl::pack(1, 6, 1170);
+		g.force = false;
+		g.legacyDirOk = true;
+		const auto ex = vfs::exposed(su.ini, L"SKSE\\Plugins\\LegacyHost.ini");
+		if (ex.ambiguous) {
+			log(L"NOTE: it cannot be told which LegacyHost.ini the game uses; SKSE-Bridge's defaults are assumed.");
 			return;
 		}
-		wchar_t buf[64]{};
+		if (ex.winner < 0) {
+			return;
+		}
+		const std::wstring ini = vfs::physical(su.ini, su.ini.copies[static_cast<std::size_t>(ex.winner)]);
+		wchar_t            buf[512]{};
 		GetPrivateProfileStringW(L"Translate", L"legacy_runtime", L"1.6.1170.0", buf, static_cast<DWORD>(std::size(buf)), ini.c_str());
 		Version v;
 		if (Version::parse(buf, v)) {
 			g.legacyRuntime = v.pack();
 		}
 		g.force = GetPrivateProfileIntW(L"Translate", L"force", 0, ini.c_str()) != 0;
+		GetPrivateProfileStringW(L"General", L"legacy_dir", L"Data\\SKSE\\Plugins\\Legacy", buf, static_cast<DWORD>(std::size(buf)), ini.c_str());
+		std::wstring dir = trim(buf);
+		std::replace(dir.begin(), dir.end(), L'/', L'\\');
+		g.legacyDirOk = lower(no_slash(dir)) == L"data\\skse\\plugins\\legacy";
+		log(L"LegacyHost.ini used by the game: " + ini + L" (legacy_runtime " + widen(pl::ver_short(g.legacyRuntime)) + L")");
 	}
 
-	std::vector<Row> scan_sources(const std::vector<Source>& sources, std::size_t& ignored)
+	void build_rows()
 	{
-		std::vector<Row> rows;
-		ignored = 0;
-		g.bridgeMod.clear();
-		// LegacyHost.ini next to SKSE-Bridge.dll decides legacy_runtime / force, as in the game
-		g.legacyRuntime = pl::pack(1, 6, 1170);
-		g.force = false;
-		for (const auto& s : sources) {
-			if (is_file(join(s.pluginsDir, L"SKSE-Bridge.dll"))) {
-				g.bridgeMod = s.name;
-				read_bridge_ini(s.pluginsDir);
+		g.rows.clear();
+		const auto twice = vfs::loaded_twice(g.state);
+		const auto game = chosen_game();
+		for (std::size_t i = 0; i < g.state.copies.size(); ++i) {
+			const auto&  c = g.state.copies[i];
+			std::wstring file;
+			bool         lg = false;
+			if (!vfs::split_rel(c.rel, file, lg)) {
+				continue;
 			}
+			Row r;
+			r.copy = static_cast<int>(i);
+			r.file = file;
+			r.inLegacy = lg;
+			r.mod = g.state.sources[c.source].name;
+			r.path = vfs::physical(g.state, c);
+			const auto ex = vfs::exposed(g.state, c.rel);
+			r.ambiguous = ex.ambiguous;
+			r.exposed = !ex.ambiguous && ex.winner == static_cast<int>(i);
+			if (r.exposed) {
+				r.used = L"yes";
+			} else if (ex.ambiguous) {
+				r.used = L"unknown";
+			} else if (c.status == vfs::Status::disabled) {
+				r.used = L"no: mod disabled";
+			} else if (ex.winner >= 0) {
+				r.used = L"no: overridden by " + g.state.sources[g.state.copies[static_cast<std::size_t>(ex.winner)].source].name;
+			} else {
+				r.used = L"no";
+			}
+			r.twice = std::find(twice.begin(), twice.end(), lower(file)) != twice.end();
+			const PeReport rep = inspect_pe(r.path);
+			r.sha256 = rep.sha256;
+			r.facts = facts_of(rep, file);
+			r.built = build_date(rep.timeDateStamp);
+			classify(r, game);
+			if (!r.inLegacy && (r.res.advice == pl::Advice::none || r.facts.isBridge)) {
+				continue;  // not an SKSE plugin, or SKSE-Bridge itself where it belongs
+			}
+			g.rows.push_back(std::move(r));
 		}
-		std::size_t n = 0;
-		for (const auto& s : sources) {
-			if (++n % 10 == 0) {
-				status(L"Scanning... " + std::to_wstring(n) + L" / " + std::to_wstring(sources.size()));
+		std::sort(g.rows.begin(), g.rows.end(), [](const Row& a, const Row& b) {
+			if (lower(a.file) != lower(b.file)) {
+				return lower(a.file) < lower(b.file);
 			}
-			for (int pass = 0; pass < 2; ++pass) {
-				const std::wstring dir = pass ? join(s.pluginsDir, L"Legacy") : s.pluginsDir;
-				for (const auto& f : list_dir(dir, false, L"*.dll")) {
-					Row r;
-					r.file = f;
-					r.mod = s.name;
-					r.path = join(dir, f);
-					r.inLegacy = pass == 1;
-					const PeReport rep = inspect_pe(r.path);
-					r.sha256 = rep.sha256;
-					r.facts = facts_of(rep, f);
-					r.built = build_date(rep.timeDateStamp);
-					r.conflict = is_file(r.inLegacy ? join(s.pluginsDir, f) : join(join(s.pluginsDir, L"Legacy"), f));
-					classify(r, chosen_game());
-					if (!r.inLegacy && (r.res.advice == pl::Advice::none || r.facts.isBridge)) {
-						ignored += r.res.advice == pl::Advice::none;
-						continue;
-					}
-					rows.push_back(std::move(r));
-				}
-			}
-		}
-		std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
-			return lower(a.mod) != lower(b.mod) ? lower(a.mod) < lower(b.mod) : lower(a.file) < lower(b.file);
+			return a.exposed != b.exposed ? a.exposed : lower(a.mod) < lower(b.mod);
 		});
-		return rows;
 	}
 
 	void mark_flagged()
 	{
 		for (auto& r : g.rows) {
 			r.flagged = false;
-			if (!g.fb.on) {
+			if (!g.fb.on || !r.exposed) {
 				continue;
 			}
 			for (const auto& it : g.fb.items) {
@@ -957,124 +1274,93 @@ namespace
 			status(L"That folder does not exist. Pick one with Browse.");
 			return;
 		}
-		std::vector<Source> sources;
-		switch (g.mode) {
-		case Mode::mo2:
-			{
-				Mo2Dirs d;
-				if (!resolve_mo2(p, d)) {
-					status(L"No MO2 mods folder found there. Pick the MO2 instance folder (with ModOrganizer.ini) or its mods folder.");
-					return;
-				}
-				log(L"MO2 mods folder: " + d.mods);
-				for (const auto& m : list_dir(d.mods, true)) {
-					const auto pd = join(join(d.mods, m), L"SKSE\\Plugins");
-					if (is_dir(pd)) {
-						sources.push_back({ m, pd });
-					}
-				}
-				const auto opd = join(d.overwrite, L"SKSE\\Plugins");
-				if (!d.overwrite.empty() && is_dir(opd)) {
-					sources.push_back({ L"(overwrite)", opd });
-				}
-				set_detected_game(d.gamePath, L"from ModOrganizer.ini");
-				if (!pids_named(L"ModOrganizer.exe").empty()) {
-					log(L"NOTE: Mod Organizer is running. After changes, press F5 in MO2 to refresh.");
-				}
-				break;
-			}
-		case Mode::vortex:
-			{
-				log(L"Vortex staging folder: " + p);
-				for (const auto& m : list_dir(p, true)) {
-					const auto pd = join(join(p, m), L"SKSE\\Plugins");
-					if (is_dir(pd)) {
-						sources.push_back({ m, pd });
-					}
-				}
-				const auto dirs = skyrim_dirs();
-				set_detected_game(dirs.empty() ? std::wstring() : dirs.front(), L"Steam install");
-				if (!pids_named(L"Vortex.exe").empty()) {
-					log(L"NOTE: Vortex is running. Deploy again in Vortex after changes.");
-				}
-				break;
-			}
-		case Mode::raw:
-			{
-				std::wstring pd;
-				for (const auto& cand : { join(p, L"Data\\SKSE\\Plugins"), join(p, L"SKSE\\Plugins") }) {
-					if (is_dir(cand)) {
-						pd = cand;
-						break;
-					}
-				}
-				if (pd.empty()) {
-					status(L"No Data\\SKSE\\Plugins folder found there. Pick your Skyrim Special Edition folder.");
-					return;
-				}
-				log(L"Plugins folder: " + pd);
-				sources.push_back({ L"(Skyrim Data folder)", pd });
-				set_detected_game(is_file(join(p, L"SkyrimSE.exe")) ? p : parent_of(parent_of(parent_of(pd))), L"game folder");
-				break;
-			}
-		}
-		if (sources.empty()) {
-			status(L"No SKSE\\Plugins folders found in any mod.");
-			log(L"Nothing to scan.");
+		SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+		Setup        su;
+		std::wstring error;
+		if (!build_setup(g.mode, p, su, error)) {
+			SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+			status(error);
+			log(error);
 			return;
 		}
-		SetCursor(LoadCursorW(nullptr, IDC_WAIT));
-		std::size_t ignored = 0;
-		g.rows = scan_sources(sources, ignored);
+		g.state = su.state;
+		g.setupProblems = su.problems;
+		g.scannedMode = g.mode;
+		g.scannedPath = p;
+		for (const auto& n : su.notes) {
+			log(n);
+		}
+		for (const auto& pr : su.problems) {
+			log(L"PROBLEM: " + pr + L" Nothing can be moved until this is solved.");
+		}
+		set_detected_game(su.gameDir, su.gameFrom);
+		apply_bridge_ini(su);
+		if (!g.legacyDirOk) {
+			g.setupProblems.push_back(L"LegacyHost.ini sets a different legacy_dir; the Mover only handles Data\\SKSE\\Plugins\\Legacy.");
+			log(L"PROBLEM: " + g.setupProblems.back());
+		}
+		if (g.fb.on && g.fb.skse) {
+			g.skse = g.fb.skse;
+			g.skseFrom = L"reported by SKSE-Bridge";
+		} else {
+			g.skse = skse_version_in(su.gameDir, chosen_game(), g.skseFrom);
+		}
+		log(g.skse ? L"SKSE " + widen(pl::ver_short(g.skse)) + L" (" + g.skseFrom + L")"
+		           : L"SKSE version not found in the game folder: plugins' minimum SKSE versions are not checked.");
+		if (g.mode == Mode::mo2 && !pids_named(L"ModOrganizer.exe").empty()) {
+			log(L"NOTE: Mod Organizer is running. After changes, press F5 in MO2 to refresh.");
+		}
+		if (g.mode == Mode::vortex && !pids_named(L"Vortex.exe").empty()) {
+			log(L"NOTE: Vortex is running. Deploy again in Vortex after changes.");
+		}
+		build_rows();
 		g.scanned = true;
 		mark_flagged();
 		fill_list(false);
 		SetCursor(LoadCursorW(nullptr, IDC_ARROW));
 
-		std::size_t toL = 0, toP = 0, unsup = 0, inLeg = 0, maybe = 0;
+		std::size_t toL = 0, maybe = 0, toP = 0, unsup = 0, copies = 0, overridden = 0;
+		std::set<std::wstring> bridgeMods;
 		for (const auto& r : g.rows) {
-			inLeg += r.inLegacy;
+			++copies;
+			if (!r.exposed) {
+				++overridden;
+				continue;
+			}
 			toL += !r.inLegacy && r.res.advice == pl::Advice::toLegacy && r.res.strong;
 			maybe += !r.inLegacy && r.res.advice == pl::Advice::toLegacy && !r.res.strong;
 			toP += r.inLegacy && r.res.advice == pl::Advice::toPlugins && r.res.strong;
 			unsup += r.res.advice == pl::Advice::unsupported;
 		}
+		const auto bex = vfs::exposed(g.state, vfs::plugins_rel(L"SKSE-Bridge.dll"));
+		g.bridgeMod = bex.winner >= 0 && !bex.ambiguous ? g.state.sources[g.state.copies[static_cast<std::size_t>(bex.winner)].source].name : L"";
 		const auto game = chosen_game();
-		log(L"Scanned " + std::to_wstring(sources.size()) + L" folder(s) for Skyrim " + (game ? widen(pl::ver_short(game)) : L"(version not picked)") +
-			L": " + std::to_wstring(toL + maybe) + L" plugin(s) should go to Legacy, " + std::to_wstring(toP) + L" in Legacy should go back, " +
-			std::to_wstring(unsup) + L" cannot run on this game, " + std::to_wstring(inLeg) + L" DLL(s) in Legacy folders, " +
-			std::to_wstring(ignored) + L" non-plugin DLL(s) ignored. legacy_runtime " + widen(pl::ver_short(g.legacyRuntime)) + L".");
-		if (!g.bridgeMod.empty()) {
-			log(L"SKSE-Bridge.dll found in: " + g.bridgeMod);
-		} else {
-			log(L"WARNING: SKSE-Bridge.dll was not found here. Plugins in Legacy do not load without it.");
+		log(L"Scanned for Skyrim " + (game ? widen(pl::ver_short(game)) : L"(version not picked)") + L": " + std::to_wstring(copies) +
+			L" plugin DLL copies, " + std::to_wstring(overridden) + L" of them not used by the game (overridden, disabled or unknown). Used: " +
+			std::to_wstring(toL) + L" should go to Legacy, " + std::to_wstring(toP) + L" in Legacy should go back, " + std::to_wstring(maybe) +
+			L" unclear (listed, not ticked), " + std::to_wstring(unsup) + L" cannot run on this game.");
+		const auto twice = vfs::loaded_twice(g.state);
+		for (const auto& t : twice) {
+			log(L"WARNING: " + t + L" is used from both SKSE\\Plugins and Legacy: SKSE and SKSE-Bridge both load it.");
 		}
+		log(!g.bridgeMod.empty() ? L"SKSE-Bridge.dll used by the game: " + g.bridgeMod
+		                         : L"WARNING: no SKSE-Bridge.dll is used by the game here. Plugins in Legacy do not load without it.");
 		std::wstring msg = toL + toP == 0 ? L"Nothing needs to move." : std::to_wstring(toL + toP) + L" change(s) suggested and ticked. Check the list, then press Apply.";
-		if (!game) {
+		if (!g.setupProblems.empty()) {
+			msg = L"Moves are disabled: " + g.setupProblems.front();
+		} else if (!game) {
 			msg = L"Pick the game version you play: the advice depends on it.";
 		}
 		status(msg);
 	}
 
 	// ---------------------------------------------------------------- moving and undo
-	struct Move
-	{
-		std::wstring from, to;
-	};
-
-	void remove_empty_legacy(const std::wstring& dir)
-	{
-		if (lower(leaf_of(dir)) == L"legacy") {
-			RemoveDirectoryW(dir.c_str());  // fails (and does nothing) unless the folder is empty
-		}
-	}
-
 	std::string utf8(const std::wstring& s) { return narrow(s); }
 
 	struct Batch
 	{
-		std::wstring      time, mode, action;
-		std::vector<Move> moves;
+		std::wstring               time, mode, action;
+		std::vector<vfs::PhysMove> moves;
 	};
 
 	std::vector<Batch> load_batches()
@@ -1088,7 +1374,7 @@ namespace
 		const auto  text = widen(std::string_view(reinterpret_cast<const char*>(b.data()), b.size()));
 		std::size_t pos = 0;
 		while (pos < text.size()) {
-			const auto e = text.find(L'\n', pos);
+			const auto   e = text.find(L'\n', pos);
 			std::wstring line = text.substr(pos, e == std::wstring::npos ? std::wstring::npos : e - pos);
 			pos = e == std::wstring::npos ? text.size() : e + 1;
 			if (!line.empty() && line.back() == L'\r') {
@@ -1116,20 +1402,25 @@ namespace
 	{
 		std::string s;
 		for (const auto& b : v) {
+			if (b.moves.empty()) {
+				continue;
+			}
 			s += "B\t" + utf8(b.time) + "\t" + utf8(b.mode) + "\t" + utf8(b.action) + "\r\n";
 			for (const auto& m : b.moves) {
 				s += "M\t" + utf8(m.from) + "\t" + utf8(m.to) + "\r\n";
 			}
 		}
 		SHCreateDirectoryExW(nullptr, parent_of(g.undoFile).c_str(), nullptr);
-		const HANDLE h = CreateFileW(g.undoFile.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+		const std::wstring tmp = g.undoFile + L".tmp";
+		const HANDLE       h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
 		if (h == INVALID_HANDLE_VALUE) {
 			return false;
 		}
-		DWORD n = 0;
-		const BOOL ok = WriteFile(h, s.data(), static_cast<DWORD>(s.size()), &n, nullptr);
+		DWORD      n = 0;
+		const BOOL ok = WriteFile(h, s.data(), static_cast<DWORD>(s.size()), &n, nullptr) && FlushFileBuffers(h);
 		CloseHandle(h);
-		return ok && n == s.size();
+		// replace the old list only once the new one is completely written
+		return ok && n == s.size() && MoveFileExW(tmp.c_str(), g.undoFile.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 	}
 
 	void update_undo() { EnableWindow(C(IDC_UNDO), !load_batches().empty() && !g.underUsvfs); }
@@ -1154,13 +1445,82 @@ namespace
 		}
 	}
 
+	struct WinFileOps : vfs::FileOps
+	{
+		bool exists(const std::wstring& p) override { return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; }
+		bool ensure_dir(const std::wstring& d) override { return is_dir(d) || CreateDirectoryW(d.c_str(), nullptr) || is_dir(d); }
+		bool move(const std::wstring& from, const std::wstring& to, std::wstring& err) override
+		{
+			// same mod folder, same volume: a rename; no copy fallback, so a failure leaves the file where it was
+			if (MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH)) {
+				return true;
+			}
+			err = L"error " + std::to_wstring(GetLastError());
+			return false;
+		}
+		void remove_dir_if_empty(const std::wstring& d) override
+		{
+			if (lower(leaf_of(d)) == L"legacy") {
+				RemoveDirectoryW(d.c_str());  // fails, and does nothing, unless the folder is empty
+			}
+		}
+	};
+
+	// The scan must still describe the disk: the same copies with the same state and priority.
+	bool still_current(vfs::State& fresh)
+	{
+		if (!g.scanned || g.scannedMode != g.mode || lower(g.scannedPath) != lower(no_slash(trim(text_of(IDC_PATH))))) {
+			ask(L"Scan this setup first.", L"SKSE-Bridge Mover", MB_OK | MB_ICONINFORMATION);
+			return false;
+		}
+		Setup        su;
+		std::wstring error;
+		if (!build_setup(g.scannedMode, g.scannedPath, su, error) || fingerprint(su.state) != fingerprint(g.state)) {
+			ask(L"The plugin files or the mod list changed since the last scan. Nothing was moved; scan again and check the list.",
+				L"SKSE-Bridge Mover", MB_OK | MB_ICONWARNING);
+			do_scan();
+			return false;
+		}
+		fresh = su.state;
+		return true;
+	}
+
+	std::wstring join_lines(const std::vector<std::wstring>& v, std::size_t max = 15)
+	{
+		std::wstring s;
+		for (std::size_t i = 0; i < v.size() && i < max; ++i) {
+			s += L"\n- " + v[i];
+		}
+		if (v.size() > max) {
+			s += L"\n... and " + std::to_wstring(v.size() - max) + L" more (see the log)";
+		}
+		return s;
+	}
+
+	void record(const std::wstring& action, const std::vector<vfs::PhysMove>& moves)
+	{
+		if (moves.empty()) {
+			return;
+		}
+		auto all = load_batches();
+		all.push_back({ now_iso(), mode_name(), action, moves });
+		if (!save_batches(all)) {
+			log(L"WARNING: could not write the undo list " + g.undoFile);
+		}
+	}
+
 	void do_apply()
 	{
 		if (g.underUsvfs || game_running()) {
 			return;
 		}
-		const HWND        lv = C(IDC_LIST);
-		std::vector<Row*> sel;
+		if (!g.setupProblems.empty()) {
+			ask(L"Moves are disabled for this setup:" + join_lines(g.setupProblems), L"SKSE-Bridge Mover", MB_OK | MB_ICONWARNING);
+			return;
+		}
+		const HWND                lv = C(IDC_LIST);
+		std::vector<vfs::Request> req;
+		std::size_t               risky = 0;
 		for (int i = 0, n = ListView_GetItemCount(lv); i < n; ++i) {
 			if (!ListView_GetCheckState(lv, i)) {
 				continue;
@@ -1169,78 +1529,94 @@ namespace
 			it.mask = LVIF_PARAM;
 			it.iItem = i;
 			ListView_GetItem(lv, &it);
-			Row& r = g.rows[static_cast<std::size_t>(it.lParam)];
+			const Row& r = g.rows[static_cast<std::size_t>(it.lParam)];
 			if (r.canMove) {
-				sel.push_back(&r);
+				req.push_back({ r.file, !r.inLegacy });
+				risky += r.inLegacy && r.res.advice == pl::Advice::ok && r.res.target.translate;
 			}
 		}
-		if (sel.empty()) {
+		if (req.empty()) {
 			ask(L"Tick at least one plugin first.", L"SKSE-Bridge Mover", MB_OK | MB_ICONINFORMATION);
 			return;
 		}
-		std::size_t toL = 0, toP = 0, risky = 0;
-		for (const auto* r : sel) {
-			(r->inLegacy ? toP : toL)++;
-			risky += r->inLegacy && r->res.advice == pl::Advice::ok && r->res.target.translate;
+		vfs::State fresh;
+		if (!still_current(fresh)) {
+			return;
 		}
-		std::wstring text = L"Move " + std::to_wstring(toL) + L" plugin(s) into Legacy and " + std::to_wstring(toP) +
-		                    L" plugin(s) back into the normal SKSE\\Plugins folder, each next to where it is now?";
-		if (toL && g.bridgeMod.empty()) {
-			text += L"\n\nWARNING: SKSE-Bridge.dll was not found. Plugins in Legacy will NOT load until you install it.";
+		const auto p = vfs::plan(fresh, req);
+		if (!p.ok) {
+			for (const auto& pr : p.problems) {
+				log(L"REFUSED  " + pr);
+			}
+			ask(L"Nothing was moved:" + join_lines(p.problems), L"SKSE-Bridge Mover", MB_OK | MB_ICONWARNING);
+			return;
+		}
+		std::vector<std::wstring> lines;
+		bool gameFolder = false;
+		for (const auto& m : p.moves) {
+			// which source the file is in, so a move inside the game's own Data folder is named as such
+			std::wstring src;
+			for (const auto& c : fresh.copies) {
+				if (lower(vfs::physical(fresh, c)) == lower(m.from)) {
+					src = fresh.sources[c.source].name;
+					break;
+				}
+			}
+			const bool inGame = src == kGameDataSource;
+			gameFolder |= inGame;
+			lines.push_back((inGame ? L"[GAME DATA FOLDER, not a mod]  " : L"[" + src + L"]  ") + m.from + L"  →  " +
+			                (lower(leaf_of(parent_of(m.to))) == L"legacy" ? L"Legacy" : L"SKSE\\Plugins"));
+		}
+		std::wstring text = L"Move these " + std::to_wstring(p.moves.size()) + L" file(s)?" + join_lines(lines);
+		if (!p.notes.empty()) {
+			text += L"\n" + join_lines(p.notes);
+		}
+		if (gameFolder) {
+			text += L"\n\nNOTE: this moves file(s) inside the game's own Data folder (outside MO2's mods folder). MO2 does not track them; "
+			        L"Undo here puts them back.";
+		}
+		if (g.bridgeMod.empty() && std::any_of(req.begin(), req.end(), [](const vfs::Request& r) { return r.toLegacy; })) {
+			text += L"\n\nWARNING: no SKSE-Bridge.dll is used by the game here. Plugins in Legacy do NOT load without it.";
 		}
 		if (risky) {
 			text += L"\n\nWARNING: " + std::to_wstring(risky) +
-			        L" of the plugins you are taking out of Legacy are built for another game version and need SKSE-Bridge. They will "
-			        L"probably stop working.";
+			        L" of the plugins you are taking out of Legacy are run by SKSE-Bridge for another game version. They will probably stop working.";
 		}
-		text += L"\n\nYou can undo this afterwards.";
+		text += L"\n\nIf any move fails, the others are moved back. You can undo this afterwards.";
 		if (ask(text, L"Apply changes") != IDYES) {
 			return;
 		}
-		Batch b{ now_iso(), mode_name(), toP && !toL ? L"restore" : L"move", {} };
-		log(L"=== Applying " + std::to_wstring(sel.size()) + L" change(s) ===");
-		for (const auto* r : sel) {
-			const std::wstring dir = parent_of(r->path);
-			const std::wstring dstDir = r->inLegacy ? parent_of(dir) : join(dir, L"Legacy");
-			const std::wstring dst = join(dstDir, r->file);
-			const std::wstring what = r->mod + L" / " + r->file;
-			if (!is_file(r->path)) {
-				log(L"missing  " + what);
-				continue;
-			}
-			if (is_file(dst)) {
-				log(L"skip     " + what + L" (a file with this name is already there)");
-				continue;
-			}
-			if (!r->inLegacy) {
-				CreateDirectoryW(dstDir.c_str(), nullptr);
-			}
-			if (!MoveFileExW(r->path.c_str(), dst.c_str(), MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH)) {
-				log(L"FAILED   " + what + L" (error " + std::to_wstring(GetLastError()) + L")");
-				continue;
-			}
-			b.moves.push_back({ r->path, dst });
-			log((r->inLegacy ? L"restored " : L"moved    ") + what);
-			if (r->inLegacy) {
-				remove_empty_legacy(dir);
-			}
+		log(L"=== Applying " + std::to_wstring(p.moves.size()) + L" move(s) ===");
+		WinFileOps ops;
+		const auto r = vfs::execute(p.moves, ops);
+		for (const auto& m : r.ok ? r.applied : std::vector<vfs::PhysMove>{}) {
+			log(L"moved    " + m.from + L" -> " + m.to);
 		}
-		if (!b.moves.empty()) {
-			auto all = load_batches();
-			all.push_back(b);
-			if (!save_batches(all)) {
-				log(L"WARNING: could not write the undo list " + g.undoFile);
+		if (r.ok) {
+			record(L"move", r.applied);
+			log(L"Done: " + std::to_wstring(r.applied.size()) + L" file(s) moved.");
+			next_steps();
+		} else {
+			for (const auto& m : r.rolledBack) {
+				log(L"moved back " + m.to + L" -> " + m.from);
 			}
+			for (const auto& m : r.applied) {
+				log(L"STILL MOVED (could not move back) " + m.from + L" -> " + m.to);
+			}
+			record(L"move (partly rolled back)", r.applied);  // what stays in effect can still be undone
+			log(L"FAILED: " + r.error);
+			ask(L"The move failed: " + r.error +
+			        (r.applied.empty() ? L"\n\nEverything was moved back; nothing changed."
+			                           : L"\n\n" + std::to_wstring(r.applied.size()) + L" file(s) could not be moved back. They are in the Undo list."),
+				L"SKSE-Bridge Mover", MB_OK | MB_ICONERROR);
 		}
-		log(L"Done: " + std::to_wstring(b.moves.size()) + L" file(s) moved.");
-		next_steps();
 		do_scan();
 		update_undo();
-		if (g.fb.on && !b.moves.empty()) {
+		if (g.fb.on && r.ok) {
 			const wchar_t* how = g.mode == Mode::mo2 ? L"Press F5 in Mod Organizer, then start the game from MO2 again."
 			                     : g.mode == Mode::vortex ? L"Click Deploy Mods in Vortex, then start the game again."
 			                                              : L"Start the game again through SKSE.";
-			ask(std::wstring(L"Done: ") + std::to_wstring(b.moves.size()) + L" plugin(s) moved.\n\n" + how, L"SKSE-Bridge Mover", MB_OK | MB_ICONINFORMATION);
+			ask(std::wstring(L"Done: ") + std::to_wstring(r.applied.size()) + L" file(s) moved.\n\n" + how, L"SKSE-Bridge Mover", MB_OK | MB_ICONINFORMATION);
 		}
 	}
 
@@ -1251,33 +1627,45 @@ namespace
 			return;
 		}
 		const Batch last = all.back();
-		if (ask(L"Undo the last " + last.action + L" (" + std::to_wstring(last.moves.size()) + L" plugin(s), " + last.time + L")?", L"Undo") != IDYES) {
+		vfs::State  fresh;
+		if (!still_current(fresh)) {
+			return;
+		}
+		const auto p = vfs::plan_undo(fresh, last.moves);
+		if (!p.ok) {
+			for (const auto& pr : p.problems) {
+				log(L"UNDO REFUSED  " + pr);
+			}
+			ask(L"Undo is not possible right now; the change stays in the Undo list:" + join_lines(p.problems), L"SKSE-Bridge Mover",
+				MB_OK | MB_ICONWARNING);
+			return;
+		}
+		if (ask(L"Undo the last " + last.action + L" (" + std::to_wstring(last.moves.size()) + L" file(s), " + last.time + L")?", L"Undo") != IDYES) {
 			return;
 		}
 		log(L"=== Undoing " + last.action + L" from " + last.time + L" ===");
-		for (auto it = last.moves.rbegin(); it != last.moves.rend(); ++it) {
-			if (!is_file(it->to)) {
-				log(L"missing  " + it->to);
-				continue;
-			}
-			if (is_file(it->from)) {
-				log(L"skip     " + it->from + L" exists already");
-				continue;
-			}
-			CreateDirectoryW(parent_of(it->from).c_str(), nullptr);
-			if (!MoveFileExW(it->to.c_str(), it->from.c_str(), MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH)) {
-				log(L"FAILED   " + it->from + L" (error " + std::to_wstring(GetLastError()) + L")");
-				continue;
-			}
-			log(L"reverted " + it->from);
-			remove_empty_legacy(parent_of(it->to));
-		}
+		WinFileOps ops;
+		const auto r = vfs::execute(p.moves, ops);
+		const auto remaining = vfs::still_applied(last.moves, r);
 		all.pop_back();
-		save_batches(all);
-		update_undo();
-		if (!trim(text_of(IDC_PATH)).empty()) {
-			do_scan();
+		if (!remaining.empty()) {
+			all.push_back({ last.time, last.mode, last.action, remaining });  // what is still in effect stays undoable
 		}
+		if (!save_batches(all)) {
+			log(L"WARNING: could not write the undo list " + g.undoFile);
+		}
+		if (r.ok) {
+			for (const auto& m : r.applied) {
+				log(L"reverted " + m.to);
+			}
+		} else {
+			log(L"UNDO FAILED: " + r.error);
+			ask(L"Undo failed: " + r.error + L"\n\n" + std::to_wstring(remaining.size()) + L" of " + std::to_wstring(last.moves.size()) +
+			        L" move(s) are still in effect and stay in the Undo list.",
+				L"SKSE-Bridge Mover", MB_OK | MB_ICONERROR);
+		}
+		update_undo();
+		do_scan();
 	}
 
 	// ---------------------------------------------------------------- modes and the bridge list
@@ -1301,6 +1689,8 @@ namespace
 		g.mode = m;
 		CheckRadioButton(g.wnd, IDC_MO2, IDC_RAW, m == Mode::mo2 ? IDC_MO2 : m == Mode::vortex ? IDC_VORTEX : IDC_RAW);
 		g.rows.clear();
+		g.state = {};
+		g.setupProblems.clear();
 		g.scanned = false;
 		fill_list(false);
 		SetWindowTextW(C(IDC_PATH), L"");
@@ -1433,6 +1823,8 @@ namespace
 				g.fb.game = ver.pack();
 			} else if (k == "legacy_runtime" && Version::parse(widen(v), ver)) {
 				g.fb.legacyRuntime = ver.pack();
+			} else if (k == "skse" && Version::parse(widen(v), ver)) {
+				g.fb.skse = ver.pack();
 			} else if (k == "pid") {
 				g.fb.pid = static_cast<DWORD>(std::strtoul(v.c_str(), nullptr, 10));
 			} else if (k == "bridge_dll") {
@@ -1488,8 +1880,8 @@ namespace
 			}
 		}
 		for (std::size_t i = 0; i < g.detected.size(); ++i) {
-			Mo2Dirs d;
-			if (!mods.empty() && resolve_mo2(g.detected[i].second, d) && lower(no_slash(d.mods)) == lower(mods)) {
+			Mo2Setup d;
+			if (!mods.empty() && find_mo2(g.detected[i].second, d) && lower(no_slash(d.cfg.mods)) == lower(mods)) {
 				SendMessageW(C(IDC_DETECT), CB_SETCURSEL, i, 0);
 				SetWindowTextW(C(IDC_PATH), g.detected[i].second.c_str());
 				return;
@@ -1586,9 +1978,9 @@ namespace
 		make(L"STATIC", L"", 0, IDC_HINT);
 		const HWND lv = make(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SHOWSELALWAYS | LVS_SINGLESEL | WS_TABSTOP | WS_BORDER, IDC_LIST, WS_EX_CLIENTEDGE);
 		ListView_SetExtendedListViewStyle(lv, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_INFOTIP);
-		const std::pair<const wchar_t*, int> cols[] = { { L"Change", 100 }, { L"Plugin", 200 }, { L"Mod", 210 }, { L"Folder", 64 }, { L"Built", 84 },
-			{ L"Why", 640 } };
-		for (int i = 0; i < 6; ++i) {
+		const std::pair<const wchar_t*, int> cols[] = { { L"Change", 100 }, { L"Plugin", 200 }, { L"Mod", 200 }, { L"Folder", 64 },
+			{ L"Used by game", 150 }, { L"Built", 84 }, { L"Why", 600 } };
+		for (int i = 0; i < 7; ++i) {
 			LVCOLUMNW col{};
 			col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
 			col.pszText = const_cast<LPWSTR>(cols[i].first);
@@ -1596,7 +1988,7 @@ namespace
 			col.iSubItem = i;
 			ListView_InsertColumn(lv, i, &col);
 		}
-		make(L"BUTTON", L"Also list plugins that are fine", BS_AUTOCHECKBOX | WS_TABSTOP, IDC_SHOWALL);
+		make(L"BUTTON", L"Also list fine and unused copies", BS_AUTOCHECKBOX | WS_TABSTOP, IDC_SHOWALL);
 		make(L"BUTTON", L"Tick suggested", BS_PUSHBUTTON | WS_TABSTOP, IDC_TICK);
 		make(L"BUTTON", L"Untick all", BS_PUSHBUTTON | WS_TABSTOP, IDC_UNTICK);
 		make(L"BUTTON", L"Undo last change", BS_PUSHBUTTON | WS_TABSTOP, IDC_UNDO);

@@ -42,12 +42,21 @@ namespace
 		f.timeDateStamp = ts;
 		f.lineage = "B";
 		f.ngImports = true;
+		f.oldRel = true;  // the single REL/Relocation.h loader's path is in the DLL (DynamicStealingBlockingSKSE, Bruiser)
+		return f;
+	}
+	// NG with neither loader marker: nothing tells which loader it has
+	Facts unknown_ng(std::uint32_t ts)
+	{
+		Facts f = old_ng(ts);
+		f.oldRel = false;
 		return f;
 	}
 	// CommonLibSSE-NG with the REL/IDDB.h loader, no V5 bit (ActorValueGenerator 2026)
 	Facts new_ng(std::uint32_t ts)
 	{
 		Facts f = old_ng(ts);
+		f.oldRel = false;
 		f.newRel = true;
 		return f;
 	}
@@ -122,13 +131,73 @@ int main()
 
 	// ---- placement: game 1.7.104 ----
 	// SKSE loads it, and such 2026 builds run natively (CrashLogger 1.27, LexiconSKSE, ActorValueGenerator on 1.7.104)
-	// DynamicStealingBlockingSKSE: 2026, REL/Relocation.h, SKSE loads it, it stops the game ("failed to open address library file")
-	case_("DynamicStealingBlocking (old NG 2026) in Plugins, 1.7.104", old_ng(k2026), k17104, false, Advice::toLegacy, true);
+	// DynamicStealingBlockingSKSE: 2026, REL/Relocation.h, SKSE loads it, it stops the game ("failed to open address library file").
+	// The marker alone is not proof (MCM Helper 1.6.3 for 1.7 carries it too): offered only, never preselected.
+	case_("DynamicStealingBlocking (Relocation.h, 2026) in Plugins, 1.7.104", old_ng(k2026), k17104, false, Advice::toLegacy, false);
+	{
+		const Result d = place(old_ng(k2026), k17104, k1170, false);
+		expect(d.nativeOk && d.text.find("unknown") != std::string::npos && d.text.find("cannot open") == std::string::npos,
+			"place REL/Relocation.h alone: unknown, not 'cannot open'");
+		// MCM Helper 1.6.2 (fork, lineage A, REL/Relocation.h, no V5) and 1.6.3 (same fork, V5, REL/Relocation.h still there)
+		Facts mcm162 = old_ng(k2026);
+		mcm162.lineage = "A";
+		case_("MCM Helper 1.6.2-like (lineage A, Relocation.h) in Plugins, 1.7.104", mcm162, k17104, false, Advice::toLegacy, false);
+		Facts mcm163 = mcm162;
+		mcm163.versionIndependenceEx = 3;
+		case_("MCM Helper 1.6.3-like (V5 + Relocation.h) in Plugins, 1.7.104", mcm163, k17104, false, Advice::ok, false);
+		case_("MCM Helper 1.6.3-like in Legacy, 1.7.104", mcm163, k17104, true, Advice::toPlugins, true);
+	}
 	// ActorValueGenerator: 2026, REL/IDDB.h, no V5 bit, runs on 1.7.104
 	case_("ActorValueGenerator (IDDB NG 2026) in Plugins, 1.7.104", new_ng(k2026), k17104, false, Advice::ok, false);
 	case_("ActorValueGenerator in Legacy, 1.7.104 (offered only)", new_ng(k2026), k17104, true, Advice::toPlugins, false);
 	case_("IDDB NG built 2024 (SKSE refuses) in Plugins, 1.7.104", new_ng(k2024), k17104, false, Advice::toLegacy, true);
 	case_("IDDB NG in Legacy, 1.6.1170 (works in either folder)", new_ng(k2026), k1170, true, Advice::toPlugins, false);
+	// no loader marker: absence of the IDDB marker is not proof of the old loader -> offered only, never preselected
+	case_("unknown loader (no marker) 2026 in Plugins, 1.7.104", unknown_ng(k2026), k17104, false, Advice::toLegacy, false);
+	{
+		const Result u = place(unknown_ng(k2026), k17104, k1170, false);
+		expect(u.nativeOk && u.text.find("unknown") != std::string::npos, "place unknown loader: SKSE's verdict stands, text says unknown");
+		Facts both = old_ng(k2026);
+		both.newRel = true;  // both markers: conflicting evidence is unknown, not "newer"
+		case_("both markers 2026 in Plugins, 1.7.104 (unknown, offered only)", both, k17104, false, Advice::toLegacy, false);
+		case_("both markers 2026 in Legacy, 1.7.104 (no offer to move back)", both, k17104, true, Advice::ok, false);
+		const Result bt = place(both, k17104, k1170, false);
+		expect(bt.text.find("both") != std::string::npos && bt.text.find("unknown") != std::string::npos, "place both markers: text says both, unknown");
+		Facts bothV5 = both;
+		bothV5.versionIndependenceEx = 3;
+		// conflicting markers stay unknown even with V5 (or a version list): nothing overrides them
+		case_("both markers + V5 in Plugins, 1.7.104 (still unknown)", bothV5, k17104, false, Advice::ok, false);
+		case_("both markers + V5 in Legacy, 1.7.104 (no strong move back)", bothV5, k17104, true, Advice::toPlugins, false);
+		for (const bool legacy : { false, true }) {
+			const Result u = place(bothV5, k17104, k1170, legacy);
+			expect(u.text.find("both") != std::string::npos && u.text.find("unknown") != std::string::npos && u.text.find("Declares") == std::string::npos,
+				legacy ? "place both markers + V5 in Legacy: text says both, unknown, not 'Declares'"
+				       : "place both markers + V5 in Plugins: text says both, unknown");
+		}
+		Facts bothList = only_for(k17104);
+		bothList.newRel = true;  // only_for keeps oldRel from old_ng
+		case_("both markers + lists 1.7.104 in Legacy (no strong move back)", bothList, k17104, true, Advice::toPlugins, false);
+		case_("unknown loader built 2024 (SKSE refuses) in Plugins, 1.7.104", unknown_ng(k2024), k17104, false, Advice::toLegacy, true);
+	}
+	// texts: the version comes from legacy_runtime unless the DLL lists one
+	{
+		const Result a = place(old_ng(k2024), k17104, k1170, false);
+		expect(a.text.find("Built for") == std::string::npos && a.text.find("legacy_runtime") != std::string::npos,
+			"text  legacy_runtime is named as the source, not 'built for'");
+		const Result b = place(only_for(k17104), k1170, k1170, false);
+		expect(b.text.find("the game version it lists") != std::string::npos, "text  a listed version is named as listed");
+	}
+	// SKSE version requirement (xseMinimum)
+	{
+		Facts x = new_ng(k2026);  // passes SKSE's other checks
+		x.xseMinimum = pack(2, 3, 2);
+		const Result r1 = place(x, k17104, k1170, false, false, pack(2, 3, 1));
+		expect(r1.advice == Advice::unsupported && !r1.strong && r1.text.find("newer SKSE") != std::string::npos,
+			"xse   requires SKSE 2.3.2 on 2.3.1: update SKSE, no move suggested");
+		Facts y = v5();
+		y.xseMinimum = pack(2, 3, 1);
+		expect(place(y, k17104, k1170, false, false, pack(2, 3, 1)).advice == Advice::ok, "xse   requirement met: unchanged");
+	}
 	case_("DynamicStealingBlocking in Plugins, 1.6.1170", old_ng(k2026), k1170, false, Advice::ok, false);
 	case_("Bruiser (old NG 2024) in Plugins, 1.7.104", old_ng(k2024), k17104, false, Advice::toLegacy, true);
 	case_("InputManager in Legacy, 1.7.104", old_ng(k2026), k17104, true, Advice::ok, false);

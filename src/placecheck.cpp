@@ -345,6 +345,7 @@ namespace bridge
 		std::string        out = "SKSE-Bridge placement v1\r\n";
 		out += "game=" + p.game.str('.') + "\r\n";
 		out += "legacy_runtime=" + p.legacyRuntime.str('.') + "\r\n";
+		out += "skse=" + Version::unpack(p.skseVersion).str('.') + "\r\n";
 		out += "pid=" + std::to_string(GetCurrentProcessId()) + "\r\n";
 		out += "bridge_dll=" + narrow(self) + "\r\n";
 		out += "game_dir=" + narrow(game_dir()) + "\r\n";

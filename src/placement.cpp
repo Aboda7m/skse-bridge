@@ -169,32 +169,59 @@ namespace bridge::placement
 		r.skseLoads = s.loads;
 		const bool declaresGame = (game17(game) && (f.versionIndependence & kAddressLibrary) && (f.versionIndependenceEx & kV5)) ||
 		                          (!independent(f) && lists(f, game));
-		// Which CommonLibSSE-NG reads the 1.7 (format 5) Address Library: the V5 bit says so, and the REL/IDDB.h loader does
-		// it without the bit (ActorValueGenerator, 2026, runs on 1.7.104). The older single REL/Relocation.h loader stops
-		// with "failed to open address library file" (DynamicStealingBlockingSKSE, 2026, which SKSE does load; Bruiser 2024).
+		// Which CommonLibSSE-NG Address Library loader the DLL has. Only positive, consistent evidence counts as "reads 1.7":
+		//   the V5 bit, or the REL/IDDB.h loader marker (REL::report_unsupported_format) without the REL/Relocation.h one.
+		//   ActorValueGenerator (2026, no V5, IDDB marker) runs on 1.7.104.
+		// REL/Relocation.h is only the source file name that std::source_location embeds for the loader's report_and_fail calls.
+		// It is not proof of the old loader: MCM Helper 1.6.3, a build made for 1.7 (V5), still carries it. It occurs in
+		// DynamicStealingBlockingSKSE, which fails on 1.7.104 ("failed to open address library file"), but one confirmed failure
+		// does not make a rule. So a DLL with it, or with neither marker, is "unknown" unless V5 or its version list declares
+		// the game: offered, never recommended.
+		// Both markers are conflicting evidence and are "unknown" whatever else the DLL has, V5 and version list included:
+		// no other marker or flag overrides them.
 		const bool ngLoader = (f.lineage == "A" || f.lineage == "B") && f.ngImports && !f.iddbShared;
-		const bool reads17 = ((f.versionIndependence & kAddressLibrary) && (f.versionIndependenceEx & kV5)) || f.newRel;
-		const bool oldNg = ngLoader && !reads17;
-		r.nativeOk = s.loads && !(game17(game) && oldNg && !declaresGame);
+		const bool v5 = (f.versionIndependence & kAddressLibrary) && (f.versionIndependenceEx & kV5);
+		const bool conflict = f.newRel && f.oldRel;
+		const bool reads17 = !conflict && (v5 || f.newRel);
+		const bool loaderUnknown = game17(game) && s.loads && (conflict || (ngLoader && !reads17 && !declaresGame));
+		r.nativeOk = s.loads;
 		const bool bridgeCan = r.target.translate && f.hasLoad;
+		// What the bridge would run it as. Only a version list in the DLL says what it was built for; otherwise the version is
+		// legacy_runtime from LegacyHost.ini, which is an assumption about the plugin, not something read from it.
+		const bool        listedTarget = !independent(f) && f.compatibleVersions[0] && !lists(f, game);
 		const std::string built = ver_short(r.target.target), here = ver_short(game);
+		const std::string how = listedTarget ? "as a " + built + " plugin (the game version it lists)"
+		                                     : "as a " + built + " plugin (legacy_runtime in LegacyHost.ini; the DLL does not say which game version it was built for)";
+
+		// SKSE refuses it only because the installed SKSE is older than the plugin requires: neither folder fixes that.
+		if (!s.loads && s.reason == "disabled, requires newer script extender") {
+			r.advice = Advice::unsupported;
+			r.text = "Requires a newer SKSE than the one installed (needs " + ver_short(f.xseMinimum) + "). Update SKSE; moving it does not help";
+			return r;
+		}
 
 		if (!inLegacy) {
-			if (r.nativeOk) {
+			if (loaderUnknown && bridgeCan) {
+				r.advice = Advice::toLegacy;  // offered, never preselected (strong stays false)
+				const std::string which = f.newRel && f.oldRel ? "has both the REL/IDDB.h and the REL/Relocation.h loader markers"
+				                          : f.oldRel           ? "has the REL/Relocation.h marker, which both old and 1.7-capable builds carry"
+				                                               : "is not recognised (no REL/IDDB.h or REL/Relocation.h marker)";
+				r.text = "SKSE loads it. Its CommonLib Address Library loader " + which + ", so whether it can read the " + here +
+				         " library is unknown. Leave it unless it stops the game with an Address Library error; SKSE-Bridge can run it from Legacy " + how;
+			} else if (r.nativeOk) {
 				r.advice = Advice::ok;
-				r.text = "SKSE loads it directly for " + here;
+				r.text = loaderUnknown ? "SKSE loads it directly for " + here + "; " +
+				                             (conflict ? "its CommonLib has both the REL/IDDB.h and the REL/Relocation.h loader markers, so " : "") +
+				                             "whether its CommonLib reads the " + here +
+				                             " Address Library is unknown, and SKSE-Bridge would not translate it (" + r.target.why + ")"
+				                       : "SKSE loads it directly for " + here;
 			} else if (bridgeCan) {
 				r.advice = Advice::toLegacy;
 				r.strong = true;
-				r.text = s.loads ? "SKSE loads it, but its CommonLib (REL/Relocation.h, no V5 flag) cannot open the 1.7 Address Library: "
-				                   "on " + here + " it stops the game (\"failed to open address library file\"). Built for " + built +
-				                       ": SKSE-Bridge runs it from Legacy"
-				                 : "SKSE disables it (" + s.reason + "). Built for " + built + ": SKSE-Bridge can run it from Legacy";
+				r.text = "SKSE disables it (" + s.reason + "). SKSE-Bridge can run it from Legacy " + how;
 			} else {
 				r.advice = Advice::unsupported;
-				r.text = (s.loads ? std::string("SKSE loads it, but its CommonLib cannot open the 1.7 Address Library")
-				                  : "SKSE disables it (" + s.reason + ")") +
-				         ". SKSE-Bridge would not translate it either (" + r.target.why + ")";
+				r.text = "SKSE disables it (" + s.reason + "). SKSE-Bridge would not translate it either (" + r.target.why + ")";
 			}
 			return r;
 		}
@@ -207,15 +234,19 @@ namespace bridge::placement
 			// loader still reads SkyrimVM at the 1.6 offset; in Legacy the shadow VM covers that). Offered, never preselected.
 			r.advice = Advice::toPlugins;
 			r.text = "Its CommonLib can read the 1.7 Address Library (REL/IDDB.h), so SKSE may also run it directly on " + here +
-			         ". It works from Legacy (translated as " + built + "); move it only if the author says it supports " + here;
+			         ". SKSE-Bridge runs it from Legacy " + how + "; move it only if the author says it supports " + here;
 		} else if (bridgeCan) {
 			r.advice = Advice::ok;
-			r.text = "Built for " + built + ": SKSE-Bridge translates it for " + here;
+			r.text = "SKSE-Bridge runs it on " + here + " " + how;
 		} else if (r.nativeOk) {
 			r.advice = Advice::toPlugins;
-			r.strong = declaresGame;
-			r.text = declaresGame ? "Built for " + here + ": SKSE loads it directly, it does not need SKSE-Bridge"
-			                      : "SKSE can also load it directly on " + here + "; it works from either folder";
+			r.strong = declaresGame && !loaderUnknown;
+			r.text = loaderUnknown && conflict ? "SKSE can also load it directly on " + here + ", but its CommonLib has both the REL/IDDB.h and the "
+			                               "REL/Relocation.h loader markers, so whether it reads the " + here + " Address Library is unknown"
+			         : declaresGame  ? "Declares " + here + " (V5 flag or its version list): SKSE loads it directly, it does not need SKSE-Bridge"
+			         : loaderUnknown ? "SKSE can also load it directly on " + here + ", but whether its CommonLib reads the " + here +
+			                               " Address Library is unknown"
+			                         : "SKSE can also load it directly on " + here + "; it works from either folder";
 		} else {
 			r.advice = Advice::ok;
 			r.text = "SKSE-Bridge loads it without translation (" + r.target.why + "); SKSE alone would not load it (" + s.reason + ")";
