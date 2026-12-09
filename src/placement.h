@@ -81,4 +81,18 @@ namespace bridge::placement
 	[[nodiscard]] Result place(const Facts& f, std::uint32_t game, std::uint32_t legacyRuntime, bool inLegacy, bool force = false,
 		std::uint32_t skseVersion = 0);
 	[[nodiscard]] const char* advice_name(Advice a) noexcept;
+
+	// What the plugin's own Address Library loader accepts, from a code analysis of the DLL (src/alprobe.cpp).
+	enum class Loader
+	{
+		unknown,  // not analysed, no CommonLib loader, or not conclusive
+		readsV5,  // its format check accepts format 5 (the 1.7 library)
+		noV5,     // its format check never accepts format 5: on 1.7 it stops with an Address Library error
+	};
+	// Applies that analysis to a place() result on 1.7.x where SKSE itself loads the plugin (SKSE's own refusals are
+	// already certain). Changes only what place() leaves open: an unclear move to Legacy becomes strong (noV5) or ok
+	// (readsV5); in Legacy, an offer to move back is withdrawn (noV5) or made (readsV5, translated plugins).
+	void apply_loader(Result& r, Loader l, std::uint32_t game, bool inLegacy);
+	// Whether apply_loader can change this result (so a caller can skip the analysis).
+	[[nodiscard]] bool loader_matters(const Result& r, std::uint32_t game, bool inLegacy) noexcept;
 }

@@ -826,35 +826,8 @@ namespace
 	void refine(Row& r, std::uint32_t game)
 	{
 		using V = alprobe::Verdict;
-		const auto& p = r.probe;
-		if (game < pl::pack(1, 7, 0) || !r.res.skseLoads || (p.verdict != V::readsV5 && p.verdict != V::noV5)) {
-			return;
-		}
-		const std::string here = pl::ver_short(game);
-		const std::string as = r.res.target.target ? " as a " + pl::ver_short(r.res.target.target) + " plugin" : std::string();
-		if (!r.inLegacy && r.res.advice == pl::Advice::toLegacy && !r.res.strong) {
-			if (p.verdict == V::noV5) {
-				r.res.strong = true;
-				r.res.text = "SKSE loads it, but its Address Library loader cannot read the " + here +
-				             " library (code analysis: it never accepts format 5, the 1.7 format), so it stops the game with an Address "
-				             "Library error. SKSE-Bridge can run it from Legacy" + as;
-			} else {
-				r.res.advice = pl::Advice::ok;
-				r.res.text = "SKSE loads it directly for " + here + ", and its Address Library loader reads the 1.7 library (code analysis: "
-				             "it accepts format 5)";
-			}
-		} else if (!r.inLegacy && r.res.advice == pl::Advice::ok && p.verdict == V::noV5) {
-			r.res.text += ". Note: code analysis finds no format 5 support in its Address Library loader; if the game stops with an "
-			              "Address Library error, this plugin is the cause";
-		} else if (r.inLegacy && r.res.advice == pl::Advice::toPlugins && !r.res.strong && p.verdict == V::noV5) {
-			r.res.advice = pl::Advice::ok;
-			r.res.text = "SKSE-Bridge runs it on " + here + as + ". It cannot read the 1.7 library itself (code analysis: no format 5), so "
-			             "it stays in Legacy";
-		} else if (r.inLegacy && r.res.advice == pl::Advice::ok && p.verdict == V::readsV5 && r.res.target.translate) {
-			r.res.advice = pl::Advice::toPlugins;  // offered, never ticked
-			r.res.text = "SKSE-Bridge runs it on " + here + as + ". Its loader reads the 1.7 library itself (code analysis: format 5), "
-			             "so SKSE may also run it directly; move it only if the author says it supports " + here;
-		}
+		const auto v = r.probe.verdict;
+		pl::apply_loader(r.res, v == V::readsV5 ? pl::Loader::readsV5 : v == V::noV5 ? pl::Loader::noV5 : pl::Loader::unknown, game, r.inLegacy);
 	}
 
 	void classify(Row& r, std::uint32_t game)

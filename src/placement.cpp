@@ -254,6 +254,47 @@ namespace bridge::placement
 		return r;
 	}
 
+	bool loader_matters(const Result& r, std::uint32_t game, bool inLegacy) noexcept
+	{
+		if (!game17(game) || !r.skseLoads) {
+			return false;
+		}
+		return inLegacy ? r.advice == Advice::ok || (r.advice == Advice::toPlugins && !r.strong)
+		                : r.advice == Advice::ok || (r.advice == Advice::toLegacy && !r.strong);
+	}
+
+	void apply_loader(Result& r, Loader l, std::uint32_t game, bool inLegacy)
+	{
+		if (l == Loader::unknown || !loader_matters(r, game, inLegacy)) {
+			return;
+		}
+		const std::string here = ver_short(game);
+		const std::string as = r.target.target ? " as a " + ver_short(r.target.target) + " plugin" : std::string();
+		if (!inLegacy && r.advice == Advice::toLegacy) {
+			if (l == Loader::noV5) {
+				r.strong = true;
+				r.text = "SKSE loads it, but its Address Library loader cannot read the " + here +
+				         " library (code analysis: it never accepts format 5, the 1.7 format), so it stops the game with an Address Library "
+				         "error. SKSE-Bridge can run it from Legacy" + as;
+			} else {
+				r.advice = Advice::ok;
+				r.text = "SKSE loads it directly for " + here + ", and its Address Library loader reads the 1.7 library (code analysis: it "
+				         "accepts format 5)";
+			}
+		} else if (!inLegacy && r.advice == Advice::ok && l == Loader::noV5) {
+			r.text += ". Note: code analysis finds no format 5 support in its Address Library loader; if the game stops with an Address "
+			          "Library error, this plugin is the cause";
+		} else if (inLegacy && r.advice == Advice::toPlugins && l == Loader::noV5) {
+			r.advice = Advice::ok;
+			r.text = "SKSE-Bridge runs it on " + here + as + ". It cannot read the 1.7 library itself (code analysis: no format 5), so it "
+			         "stays in Legacy";
+		} else if (inLegacy && r.advice == Advice::ok && l == Loader::readsV5 && r.target.translate) {
+			r.advice = Advice::toPlugins;  // offered, never preselected
+			r.text = "SKSE-Bridge runs it on " + here + as + ". Its loader reads the 1.7 library itself (code analysis: format 5), so SKSE "
+			         "may also run it directly; move it only if the author says it supports " + here;
+		}
+	}
+
 	const char* advice_name(Advice a) noexcept
 	{
 		switch (a) {

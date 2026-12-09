@@ -179,6 +179,27 @@ int main()
 		case_("both markers + lists 1.7.104 in Legacy (no strong move back)", bothList, k17104, true, Advice::toPlugins, false);
 		case_("unknown loader built 2024 (SKSE refuses) in Plugins, 1.7.104", unknown_ng(k2024), k17104, false, Advice::toLegacy, true);
 	}
+	// code analysis of the plugin's own loader (alprobe) settles the unclear cases on 1.7
+	{
+		Result d = place(old_ng(k2026), k17104, k1170, false);  // DynamicStealingBlocking: SKSE loads it, unclear
+		expect(loader_matters(d, k17104, false), "loader matters for an unclear to-Legacy on 1.7");
+		apply_loader(d, Loader::noV5, k17104, false);
+		expect(d.advice == Advice::toLegacy && d.strong && d.text.find("format 5") != std::string::npos,
+			"loader noV5 (DynamicStealingBlocking): strong to-Legacy");
+		Result m = place(old_ng(k2026), k17104, k1170, false);
+		apply_loader(m, Loader::readsV5, k17104, false);
+		expect(m.advice == Advice::ok && !m.strong, "loader readsV5 (MCM Helper 1.6.3-like without V5): ok");
+		Result u = place(old_ng(k2026), k17104, k1170, false);
+		apply_loader(u, Loader::unknown, k17104, false);
+		expect(u.advice == Advice::toLegacy && !u.strong, "loader unknown: stays unclear");
+		Result l = place(new_ng(k2026), k17104, k1170, true);  // in Legacy, offered back by the IDDB marker
+		apply_loader(l, Loader::noV5, k17104, true);
+		expect(l.advice == Advice::ok, "loader noV5 in Legacy: no offer to move back");
+		Result s16 = place(old_ng(k2026), k1170, k1170, false);
+		expect(!loader_matters(s16, k1170, false), "loader analysis not used on 1.6");
+		Result refused = place(old_ng(k2024), k17104, k1170, false);  // SKSE refuses: already certain
+		expect(!loader_matters(refused, k17104, false), "loader analysis not used when SKSE refuses the plugin");
+	}
 	// texts: the version comes from legacy_runtime unless the DLL lists one
 	{
 		const Result a = place(old_ng(k2024), k17104, k1170, false);
