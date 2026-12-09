@@ -2565,8 +2565,8 @@ namespace
 		f(IDC_SELINFO, g.fonts.bold);
 		f(IDC_LOG_LBL, g.fonts.bold);
 		f(IDC_APPLY, g.fonts.bold);
-		f(IDC_HINT, g.fonts.small);
-		f(IDC_UNDOINFO, g.fonts.small);
+		f(IDC_HINT, g.fonts.caption);
+		f(IDC_UNDOINFO, g.fonts.caption);
 		if (g.tip) {
 			SendMessageW(g.tip, WM_SETFONT, reinterpret_cast<WPARAM>(g.fonts.body), FALSE);
 		}
@@ -2677,7 +2677,7 @@ namespace
 		at(IDC_BROWSE, W - m - S(110) - S(8) - S(110), y, S(110), h);
 		at(IDC_PATH, m + lblW, y + S(2), W - 2 * m - lblW - S(236), h - S(4));
 		y += h + S(6);
-		const int hintH = std::clamp(text_height(text_of(IDC_HINT), g.fonts.small, W - 2 * m - lblW), S(16), S(48));
+		const int hintH = std::clamp(text_height(text_of(IDC_HINT), g.fonts.caption, W - 2 * m - lblW), S(16), S(48));
 		at(IDC_HINT, m + lblW, y, W - 2 * m - lblW, hintH);
 		y += hintH + S(12);
 		g.bandBottom = y;

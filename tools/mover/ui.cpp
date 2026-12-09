@@ -138,7 +138,7 @@ namespace mover::ui
 
 	void Fonts::destroy()
 	{
-		for (HFONT* f : { &body, &bold, &small, &heading, &title }) {
+		for (HFONT* f : { &body, &bold, &caption, &heading, &title }) {
 			if (*f) {
 				DeleteObject(*f);
 				*f = nullptr;
@@ -170,7 +170,7 @@ namespace mover::ui
 		Fonts f;
 		f.body = make(100, base.lfWeight);
 		f.bold = make(100, FW_SEMIBOLD);
-		f.small = make(92, base.lfWeight);
+		f.caption = make(92, base.lfWeight);
 		f.heading = make(115, FW_SEMIBOLD);
 		f.title = make(160, FW_SEMIBOLD);
 		return f;

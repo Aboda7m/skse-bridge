@@ -51,7 +51,7 @@ namespace mover::ui
 
 	struct Fonts
 	{
-		HFONT body{}, bold{}, small{}, heading{}, title{};
+		HFONT body{}, bold{}, caption{}, heading{}, title{};
 		void  destroy();
 	};
 	Fonts make_fonts(UINT dpi);
