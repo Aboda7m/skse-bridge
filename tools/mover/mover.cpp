@@ -840,6 +840,14 @@ namespace
 		// Only the copy the game uses can move, and only when the setup is understood. From the normal folder only what
 		// the bridge can run; anything in Legacy can go back. vfs::plan checks the move itself before anything happens.
 		r.canMove = r.exposed && !r.ambiguous && g.setupProblems.empty() && (r.inLegacy || r.res.advice == pl::Advice::toLegacy);
+		if (game && game < pl::pack(1, 6, 640)) {
+			// SKSE-Bridge does not run on this game (1.5.97 and older): no advice, nothing to move.
+			const bool plugin = r.res.advice != pl::Advice::none;
+			r.res = {};
+			r.res.advice = plugin ? pl::Advice::ok : pl::Advice::none;
+			r.res.text = "Skyrim " + pl::ver_short(game) + " is not supported by SKSE-Bridge (1.6.640 to 1.7.x): no advice";
+			r.canMove = false;
+		}
 	}
 
 	void layout();
@@ -1219,6 +1227,11 @@ namespace
 				m.push_back({ 1, ui::Tone::warn, ui::Icon::warning,
 					plural(tw, L"plugin is", L"plugins are") + L" used from both SKSE\\Plugins and Legacy: SKSE and SKSE-Bridge both load " +
 						(tw == 1 ? L"it" : L"them") + L" (see Problems)." });
+			}
+			if (chosen_game() && chosen_game() < pl::pack(1, 6, 640)) {
+				m.push_back({ 0, ui::Tone::error, ui::Icon::error,
+					L"Skyrim " + widen(pl::ver_short(chosen_game())) + L" is not supported by SKSE-Bridge (1.6.640 to 1.7.x). The Mover gives "
+					L"no advice for it and moves nothing." });
 			}
 			if (!chosen_game()) {
 				m.push_back({ 1, ui::Tone::warn, ui::Icon::warning,

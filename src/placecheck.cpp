@@ -314,7 +314,7 @@ namespace bridge
 				continue;
 			}
 			logf("placement: %s%s %s [%s%s]: %s", it.inLegacy ? "Legacy\\" : "", narrow(it.file).c_str(), it.sha256.substr(0, 12).c_str(),
-				placement::advice_name(a), it.res.strong ? "" : ", weak", it.res.text.c_str());
+				it.res.strong ? "" : "unclear, not suggested: ", placement::advice_name(a), it.res.text.c_str());
 			if (!it.res.strong || (a != placement::Advice::toLegacy && a != placement::Advice::toPlugins)) {
 				continue;
 			}

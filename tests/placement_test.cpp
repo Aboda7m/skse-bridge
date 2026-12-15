@@ -149,7 +149,7 @@ int main()
 	}
 	// ActorValueGenerator: 2026, REL/IDDB.h, no V5 bit, runs on 1.7.104
 	case_("ActorValueGenerator (IDDB NG 2026) in Plugins, 1.7.104", new_ng(k2026), k17104, false, Advice::ok, false);
-	case_("ActorValueGenerator in Legacy, 1.7.104 (offered only)", new_ng(k2026), k17104, true, Advice::toPlugins, false);
+	case_("ActorValueGenerator in Legacy, 1.7.104 (reads format 5 but does not declare 1.7: no offer)", new_ng(k2026), k17104, true, Advice::ok, false);
 	case_("IDDB NG built 2024 (SKSE refuses) in Plugins, 1.7.104", new_ng(k2024), k17104, false, Advice::toLegacy, true);
 	case_("IDDB NG in Legacy, 1.6.1170 (works in either folder)", new_ng(k2026), k1170, true, Advice::toPlugins, false);
 	// no loader marker: absence of the IDDB marker is not proof of the old loader -> offered only, never preselected
@@ -192,9 +192,9 @@ int main()
 		Result u = place(old_ng(k2026), k17104, k1170, false);
 		apply_loader(u, Loader::unknown, k17104, false);
 		expect(u.advice == Advice::toLegacy && !u.strong, "loader unknown: stays unclear");
-		Result l = place(new_ng(k2026), k17104, k1170, true);  // in Legacy, offered back by the IDDB marker
-		apply_loader(l, Loader::noV5, k17104, true);
-		expect(l.advice == Advice::ok, "loader noV5 in Legacy: no offer to move back");
+		Result l = place(new_ng(k2026), k17104, k1170, true);  // InputManager-like: in Legacy, loader reads format 5
+		apply_loader(l, Loader::readsV5, k17104, true);
+		expect(l.advice == Advice::ok, "loader readsV5 in Legacy, no 1.7 declared (InputManager): no offer to move back");
 		Result s16 = place(old_ng(k2026), k1170, k1170, false);
 		expect(!loader_matters(s16, k1170, false), "loader analysis not used on 1.6");
 		Result refused = place(old_ng(k2024), k17104, k1170, false);  // SKSE refuses: already certain

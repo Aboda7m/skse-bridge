@@ -68,6 +68,11 @@ int main(int argc, char** argv)
 		V::inconclusive, "FreeCooking (libxse: shared message, not analysed)");
 	run(root, "example-sources/Rain Extinguishes Fires -/SKSE/Plugins/RainExtinguishesFires.dll", V::inconclusive,
 		"RainExtinguishesFires (libxse: shared message, not analysed)");
+	// Nexus report 2026-12-15 (both run on 1.7.104 per the reporter)
+	run(root, "example-sources/STB Hotkey System 191157 1.6/SKSE/Plugins/STB_HotkeySystem.dll", V::readsV5,
+		"STB_HotkeySystem 1.6 (MIT NG 3.7, author-patched check: 2 or 5)");
+	run(root, "example-sources/Skyrim Cheat Menu/SKSE/Plugins/SkyrimCheatMenu.dll", V::readsV5,
+		"SkyrimCheatMenu (FetchContent CommonLibSSE, accepts 2 and 5)");
 	std::printf("%d checks, %d failed, %d skipped\n", checks, failures, skipped);
 	return failures ? 1 : 0;
 }

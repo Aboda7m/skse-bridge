@@ -229,13 +229,9 @@ namespace bridge::placement
 		if (!f.hasLoad) {
 			r.advice = Advice::unsupported;
 			r.text = "No SKSEPlugin_Load: nothing for SKSE-Bridge to run";
-		} else if (game17(game) && s.loads && ngLoader && reads17 && !declaresGame && bridgeCan) {
-			// Reading the 1.7 library is not the same as having the 1.7 structure layouts (a plugin built for 1.6.1170 with this
-			// loader still reads SkyrimVM at the 1.6 offset; in Legacy the shadow VM covers that). Offered, never preselected.
-			r.advice = Advice::toPlugins;
-			r.text = "Its CommonLib can read the 1.7 Address Library (REL/IDDB.h), so SKSE may also run it directly on " + here +
-			         ". SKSE-Bridge runs it from Legacy " + how + "; move it only if the author says it supports " + here;
 		} else if (bridgeCan) {
+			// No offer to move back unless the plugin declares this game (V5 flag or its version list, below): a loader that
+			// reads the 1.7 library is not 1.7 support (structure layouts; InputManager reads format 5 and is not 1.7-ready).
 			r.advice = Advice::ok;
 			r.text = "SKSE-Bridge runs it on " + here + " " + how;
 		} else if (r.nativeOk) {
@@ -259,7 +255,7 @@ namespace bridge::placement
 		if (!game17(game) || !r.skseLoads) {
 			return false;
 		}
-		return inLegacy ? r.advice == Advice::ok || (r.advice == Advice::toPlugins && !r.strong)
+		return inLegacy ? r.advice == Advice::toPlugins && !r.strong
 		                : r.advice == Advice::ok || (r.advice == Advice::toLegacy && !r.strong);
 	}
 
@@ -288,10 +284,6 @@ namespace bridge::placement
 			r.advice = Advice::ok;
 			r.text = "SKSE-Bridge runs it on " + here + as + ". It cannot read the 1.7 library itself (code analysis: no format 5), so it "
 			         "stays in Legacy";
-		} else if (inLegacy && r.advice == Advice::ok && l == Loader::readsV5 && r.target.translate) {
-			r.advice = Advice::toPlugins;  // offered, never preselected
-			r.text = "SKSE-Bridge runs it on " + here + as + ". Its loader reads the 1.7 library itself (code analysis: format 5), so SKSE "
-			         "may also run it directly; move it only if the author says it supports " + here;
 		}
 	}
 
