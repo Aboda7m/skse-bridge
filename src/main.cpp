@@ -42,6 +42,7 @@ namespace bridge
 			bool                      presentPluginPath{ true };
 			bool                      cosaveMux{ true };
 			bool                      inferRemaps{ false };
+			bool                      matchedRemaps{ true };  // [Translate] matched_remaps: tools/idmatch pairs (remaps_matched.inc)
 			bool                      vmShadow{ true };      // [VMShadow] enabled: detect and offer the shadow
 			bool                      vmAsk{ true };         // [VMShadow] ask_on_startup
 			std::wstring              ini;
@@ -154,6 +155,7 @@ namespace bridge
 			c.presentPluginPath = ini_bool(ini, L"Compatibility", L"present_plugin_path", true);
 			c.cosaveMux = ini_bool(ini, L"Compatibility", L"cosave_multiplex", true);
 			c.inferRemaps = ini_bool(ini, L"Translate", L"infer_renumbered", false);
+			c.matchedRemaps = ini_bool(ini, L"Translate", L"matched_remaps", true);
 			c.ini = ini;
 			c.vmShadow = ini_bool(ini, L"VMShadow", L"enabled", true);
 			c.vmAsk = ini_bool(ini, L"VMShadow", L"ask_on_startup", true);
@@ -296,7 +298,7 @@ namespace bridge
 		}
 
 		void write_missing_report(const Version& target, const Preflight& pf, const std::vector<IdEntry>& legacy, const std::vector<IdEntry>& table,
-			const RemapRules& rules, const std::wstring& pluginPath, const std::wstring& file)
+			const RemapRules& rules, const std::vector<std::uint64_t>& matchedFrom, const std::wstring& pluginPath, const std::wstring& file)
 		{
 			std::vector<std::uint64_t> missing;
 			for (const auto& e : table) {
@@ -360,6 +362,9 @@ namespace bridge
 					for (const auto& r : rules) {
 						if (r.first == id) {
 							rl += " " + std::to_string(r.first) + "->" + std::to_string(r.second);
+							if (std::find(matchedFrom.begin(), matchedFrom.end(), id) != matchedFrom.end()) {
+								rl += " (matched)";
+							}
 						}
 					}
 				}
@@ -929,6 +934,19 @@ namespace bridge
 							++known;
 						}
 					}
+					std::vector<std::uint64_t> matchedFrom;  // old IDs whose rule came from tools/idmatch
+					std::size_t                matchedAll = 0;
+					if (c.matchedRemaps) {
+						const auto mp = matched_remaps(plan.target, pf.real);
+						matchedAll = mp.size();
+						for (const auto& r : mp) {
+							const bool dup = std::any_of(rules.begin(), rules.end(), [&](const auto& x) { return x.first == r.first; });
+							if (!dup && has_id(targetLib->entries, r.first) && !has_id(pf.entries, r.first) && has_id(pf.entries, r.second)) {
+								rules.push_back(r);
+								matchedFrom.push_back(r.first);
+							}
+						}
+					}
 					if (c.inferRemaps) {
 						for (const auto& r : infer_remaps(targetLib->entries, pf.entries)) {
 							const bool dup = std::any_of(rules.begin(), rules.end(), [&](const auto& x) { return x.first == r.first; });
@@ -943,14 +961,15 @@ namespace bridge
 					RemapRules own;
 					const bool hasOverlay = read_overlay(overlay, own);
 					rules.insert(rules.end(), own.begin(), own.end());
-					logf("  remaps: %u known, %u inferred (infer_renumbered=%d), %zu global, %zu from %s", known, inferred, c.inferRemaps ? 1 : 0,
-						pf.globalRules.size(), own.size(), hasOverlay ? narrow(overlay).c_str() : "no overlay");
+					logf("  remaps: %u known, %zu matched of %zu (matched_remaps=%d), %u inferred (infer_renumbered=%d), %zu global, %zu from %s", known,
+						matchedFrom.size(), matchedAll, c.matchedRemaps ? 1 : 0, inferred, c.inferRemaps ? 1 : 0, pf.globalRules.size(), own.size(),
+						hasOverlay ? narrow(overlay).c_str() : "no overlay");
 					TableStats st;
 					auto       table = build_legacy_table(targetLib->entries, pf.entries, rules, st);
 					SKB_TRACE_DO(trace::table_dump(narrow(file), targetLib->entries, pf.entries, table));
 					logf("  table: %zu rows, %zu translated, %zu missing (poisoned), %zu remap rule(s) applied", st.rows, st.translated,
 						st.missing, st.overlaid);
-					write_missing_report(plan.target, pf, targetLib->entries, table, rules, path, file);
+					write_missing_report(plan.target, pf, targetLib->entries, table, rules, matchedFrom, path, file);
 					check_ids(c.legacyDir + L"compat\\" + stem + L".check", targetLib->entries, table);
 					if (c.verifyIds) {
 						verify_table(table);  // before the bridge's own redirections below, which point outside the exe on purpose

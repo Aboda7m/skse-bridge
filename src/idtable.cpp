@@ -279,6 +279,11 @@ namespace bridge
 		return known_remap_pairs(plugin.v, game.v);
 	}
 
+	RemapRules matched_remaps(const Version& plugin, const Version& game)
+	{
+		return matched_remap_pairs(plugin.v, game.v);
+	}
+
 	RemapRules infer_remaps(const std::vector<IdEntry>& plugin, const std::vector<IdEntry>& game)
 	{
 		const auto has = [](const std::vector<IdEntry>& v, std::uint64_t id) {

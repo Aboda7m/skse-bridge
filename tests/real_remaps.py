@@ -38,6 +38,17 @@ def main():
         ok = all(o in lib[v] and n not in lib[v] for v in OLD) and all(n in lib[v] and o not in lib[v] for v in NEW)
         fails += not ok
         print('%s  %d -> %d: old only in 1.6.x, new only in 1.7.x' % ('ok  ' if ok else 'FAIL', o, n))
+    # Matched pairs (src/remaps_matched.inc): same presence rule; counted, failures listed.
+    out = subprocess.run([sys.argv[1], '--dump-matched', '1.6.1170.0', '1.7.104.0'], capture_output=True, text=True, check=True).stdout
+    matched = [tuple(int(x) for x in ln.split()) for ln in out.splitlines() if ln.strip()]
+    # (an old ID newer than 1.6.640 is simply absent there; the overlay skips it for 1.6.640 plugins)
+    bad = [(o, n) for o, n in matched
+           if not (o in lib['1-6-1170'] and all(n not in lib[v] for v in OLD) and all(n in lib[v] and o not in lib[v] for v in NEW))]
+    for o, n in bad[:20]:
+        print('FAIL  matched %d -> %d: old not only in 1.6.x or new not only in 1.7.x' % (o, n))
+    fails += len(bad)
+    print('%s  %d matched pairs: old in 1.6.1170 and not 1.7.x, new in 1.7.99/1.7.104 and not 1.6.x (%d failed, %d old IDs not in 1.6.640)'
+          % ('ok  ' if not bad else 'FAIL', len(matched), len(bad), sum(o not in lib['1-6-640'] for o, _ in matched)))
     if all(os.path.exists(p) for p in (EXE_OLD, EXE_NEW)):
         from real_40445 import Exe  # noqa: E402
         exe = {'1-6-1170': Exe(EXE_OLD), '1-7-104': Exe(EXE_NEW)}

@@ -235,6 +235,10 @@ namespace bridge
 	// inverted (plugin built after, game before). Empty when the update lies outside [plugin, game].
 	RemapRules known_remaps(const Version& plugin, const Version& game);
 
+	// Pairs found by matching the code of the 1.6.1170 and 1.7.104 executables (tools/idmatch, src/remaps_matched.inc), same
+	// direction rule, 1.7.99 boundary only. Not verified one by one: [Translate] matched_remaps=0 switches them off.
+	RemapRules matched_remaps(const Version& plugin, const Version& game);
+
 	// Renumbered IDs inferred from two Address Libraries: for an ID of `plugin` that `game` lacks, its game offset
 	// is predicted from the nearest ID both contain; if an ID that only `game` has sits exactly there, it is taken
 	// as the same function. Off by default ([Translate] infer_renumbered): it reproduces all four NG-verified

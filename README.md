@@ -303,6 +303,7 @@ own code.
 | `[Compatibility] cosave_multiplex` | `1` = one co-save sub-space per hosted plugin (default) |
 | `[Translate] legacy_runtime` | runtime assumed for legacy CommonLibSSE-NG plugins with no declared version (default 1.6.1170) |
 | `[Translate] infer_renumbered` | `1` = also guess renumbered IDs from the Address Libraries (off: some guesses are wrong) |
+| `[Translate] matched_remaps` | `1` = also remap dropped IDs that code matching of 1.6.1170 and 1.7.104 paired with a new ID (default; 720 pairs, see `docs/research/1.7-transition/ID-MATCHING.md`); `0` = verified list only |
 | `[Targets] <file>.dll` | runtime that plugin was built for, or `native` |
 | `[VMShadow] enabled`, `ask_on_startup`, `<file>.dll=1/0` | shadow SkyrimVM (experimental); see the ini |
 

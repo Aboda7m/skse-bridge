@@ -2,6 +2,7 @@
 //
 //   remap_test                         direction and version gating of every built-in pair
 //   remap_test --dump <plugin> <game>  the pairs for that combination, one "old new" per line (real_remaps.py)
+//   remap_test --dump-matched <p> <g>  the same for the matched pairs (src/remaps_matched.inc)
 #include "../src/remaps.h"
 
 #include <algorithm>
@@ -52,13 +53,13 @@ namespace
 
 int main(int argc, char** argv)
 {
-	if (argc == 4 && std::strcmp(argv[1], "--dump") == 0) {
+	if (argc == 4 && (std::strcmp(argv[1], "--dump") == 0 || std::strcmp(argv[1], "--dump-matched") == 0)) {
 		RuntimeParts p{}, g{};
 		if (!parse(argv[2], p) || !parse(argv[3], g)) {
 			std::fprintf(stderr, "usage: --dump <plugin version> <game version>\n");
 			return 2;
 		}
-		for (const auto& [o, n] : known_remap_pairs(p, g)) {
+		for (const auto& [o, n] : (std::strcmp(argv[1], "--dump") == 0 ? known_remap_pairs(p, g) : matched_remap_pairs(p, g))) {
 			std::printf("%llu %llu\n", static_cast<unsigned long long>(o), static_cast<unsigned long long>(n));
 		}
 		return 0;
@@ -87,6 +88,46 @@ int main(int argc, char** argv)
 	expect(fwd.size() == 6, "1.6.1170 -> 1.7.104: exactly the 6 pairs of the 1.7.99 update (got " + std::to_string(fwd.size()) + ")");
 	expect(!from(fwd, 21890), "1.6.1130 pairs not applied to a 1.6.1170 plugin");
 	expect(from(pairs(1, 6, 640, 1, 7, 104), 21890), "1.6.640 plugin on 1.7.104: 1.6.1130 pairs applied too");
+
+	// Matched pairs (tools/idmatch, src/remaps_matched.inc)
+	const Pairs table = matched_remap_table();
+	expect(table.size() >= 500, "matched table has " + std::to_string(table.size()) + " pairs");
+	{
+		std::vector<std::uint64_t> o, n;
+		for (const auto& [a, b] : table) {
+			o.push_back(a);
+			n.push_back(b);
+		}
+		std::sort(o.begin(), o.end());
+		std::sort(n.begin(), n.end());
+		expect(std::adjacent_find(o.begin(), o.end()) == o.end(), "matched: each old ID once");
+		expect(std::adjacent_find(n.begin(), n.end()) == n.end(), "matched: each new ID once (the reverse direction is unambiguous)");
+		expect(std::all_of(table.begin(), table.end(), [](const auto& p) { return p.first < 522615 && p.second >= 522615; }),
+			"matched: old IDs are 1.6.x numbers, new IDs from the 1.7.99 range (>= 522615)");
+	}
+	// Where the matcher covers a verified pair it must agree with it.
+	unsigned agree = 0;
+	for (const auto& [vo, vn] : fwd) {
+		for (const auto& [mo, mn] : table) {
+			if (mo == vo || mn == vn) {
+				expect(mo == vo && mn == vn, "matched pair " + std::to_string(mo) + " -> " + std::to_string(mn) + " agrees with verified " +
+				                                 std::to_string(vo) + " -> " + std::to_string(vn));
+				agree += mo == vo && mn == vn;
+			}
+		}
+	}
+	expect(agree >= 3, "matcher reproduces at least 3 verified 1.7.99 pairs (got " + std::to_string(agree) + ")");
+	const Pairs mf = matched_remap_pairs(RuntimeParts{ 1, 6, 1170, 0 }, RuntimeParts{ 1, 7, 104, 0 });
+	expect(!mf.empty() && mf.size() == table.size() - agree, "1.6.1170 on 1.7.104: every matched pair except those a verified pair covers");
+	expect(std::none_of(mf.begin(), mf.end(), [&](const auto& p) { return from(fwd, p.first); }), "matched pairs never duplicate a verified old ID");
+	expect(has(mf, 16388, 523531) && has(mf, 18513, 523533), "FreeCooking 16388 and SlaveTatsNG 18513 are matched");
+	const Pairs mr = matched_remap_pairs(RuntimeParts{ 1, 7, 104, 0 }, RuntimeParts{ 1, 6, 1170, 0 });
+	expect(has(mr, 523531, 16388) && mr.size() == mf.size(), "1.7.104 plugin on 1.6.1170: matched pairs reversed");
+	expect(matched_remap_pairs(RuntimeParts{ 1, 7, 99, 0 }, RuntimeParts{ 1, 7, 104, 0 }).empty() &&
+	           matched_remap_pairs(RuntimeParts{ 1, 6, 640, 0 }, RuntimeParts{ 1, 6, 1170, 0 }).empty() &&
+	           matched_remap_pairs(RuntimeParts{ 1, 5, 97, 0 }, RuntimeParts{ 1, 7, 104, 0 }).empty(),
+		"matched: nothing on the same side of 1.7.99, nothing for 1.5.97");
+	expect(!matched_remap_pairs(RuntimeParts{ 1, 6, 640, 0 }, RuntimeParts{ 1, 7, 99, 0 }).empty(), "matched: 1.6.640 plugin on 1.7.99 gets them");
 
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
