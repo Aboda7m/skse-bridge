@@ -15,12 +15,14 @@ import os, subprocess, sys
 
 sys.dont_write_bytecode = True
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from refpaths import ref  # noqa: E402
 sys.path.insert(0, os.path.join(ROOT, 'docs', 'research', '1.7-transition', 'scripts'))
 import rtti  # noqa: E402
 
 DEFAULT = [
-    os.path.join(ROOT, 'example-sources', '1.6.1170', 'Skyrim Special Edition', 'SkyrimSE.exe'),
-    os.path.join(ROOT, 'example-sources', 'skyrim', 'SkyrimSE.exe'),
+    ref('1.6.1170', 'Skyrim Special Edition', 'SkyrimSE.exe'),
+    ref('skyrim', 'SkyrimSE.exe'),
 ]
 # Slot count differs for a reason that is not an inserted interface slot (REPORT 18: the 1.7.104 vtable runs
 # into the next one without a locator).

@@ -10,12 +10,14 @@ Skips (exit 0) when the files are not present: they are not part of the reposito
 import bisect, os, struct, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from refpaths import ref  # noqa: E402
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
 from compare_address_library import load  # noqa: E402
 
 DEFAULT = [
-    os.path.join(ROOT, 'example-sources', '1.6.1170', 'Skyrim Special Edition', 'SkyrimSE.exe'),
-    os.path.join(ROOT, 'example-sources', 'skyrim', 'SkyrimSE.exe'),
+    ref('1.6.1170', 'Skyrim Special Edition', 'SkyrimSE.exe'),
+    ref('skyrim', 'SkyrimSE.exe'),
     os.path.join(ROOT, 'Address Library', 'SKSE', 'Plugins', 'versionlib-1-6-1170-0.bin'),
     os.path.join(ROOT, 'Address Library', 'SKSE', 'Plugins', 'versionlib-1-7-104-0.bin'),
 ]

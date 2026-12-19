@@ -11,14 +11,16 @@ import os, subprocess, sys
 
 sys.dont_write_bytecode = True
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from refpaths import ref  # noqa: E402
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
 
 LIB = os.path.join(ROOT, 'Address Library', 'SKSE', 'Plugins', 'versionlib-%s-0.bin')
 OLD = ['1-6-640', '1-6-1170']
 NEW = ['1-7-99', '1-7-104']
-EXE_OLD = os.path.join(ROOT, 'example-sources', '1.6.1170', 'Skyrim Special Edition', 'SkyrimSE.exe')
-EXE_NEW = os.path.join(ROOT, 'example-sources', 'skyrim', 'SkyrimSE.exe')
+EXE_OLD = ref('1.6.1170', 'Skyrim Special Edition', 'SkyrimSE.exe')
+EXE_NEW = ref('skyrim', 'SkyrimSE.exe')
 BYTE_IDENTICAL = {(19275, 523540)}  # same code; one rip-relative lea displacement differs (4 bytes)
 
 
