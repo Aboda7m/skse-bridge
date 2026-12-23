@@ -186,6 +186,12 @@ namespace bridge
 				return;
 			}
 			g_placementChecked = true;
+			{
+				Version game{};
+				if (exe_product_version(game)) {
+					observe_install(c.legacyDir, game);  // before any other plugin loads: see evidence.h
+				}
+			}
 			PlacementCheck p;
 			p.ini = c.ini;
 			p.legacyDir = c.legacyDir;

@@ -372,6 +372,8 @@ namespace
 		pl::Facts    facts;
 		pl::Result   res;
 		alprobe::Result probe;           // the plugin's Address Library loader, read from its code
+		std::uint32_t   stamp{ 0 };      // PE TimeDateStamp and file size: the file's identity in the observation records
+		std::uint64_t   fileSize{ 0 };
 		int          copy{ -1 };          // index in g.state.copies
 		bool         exposed{ false };    // this is the copy the game uses for its path
 		bool         ambiguous{ false };  // which copy is used cannot be told
@@ -819,27 +821,36 @@ namespace
 	}
 
 	// ---------------------------------------------------------------- list and classification
-	// Code analysis of the plugin's Address Library loader (src/alprobe.cpp) settles what the shared placement rules
-	// leave open on 1.7: whether a plugin that SKSE loads can read the 1.7 (format 5) library. Only applied where SKSE
-	// itself loads the plugin; SKSE's own refusals are already certain. The bridge DLL's startup check does not run
-	// this (it stays with SKSE's verdict).
-	void refine(Row& r, std::uint32_t game)
+	// The advice comes from placement::decide: a move is suggested only when SKSE's own rule refuses the plugin, or when the
+	// game was seen stopping on it (SKSE-Bridge records what directly loaded plugins do, src/evidence.h). The code analysis of
+	// the plugin's Address Library loader (src/alprobe.cpp) is shown as a note only.
+	std::vector<evidence::Record> seen_records()
 	{
-		using V = alprobe::Verdict;
-		const auto v = r.probe.verdict;
-		pl::apply_loader(r.res, v == V::readsV5 ? pl::Loader::readsV5 : v == V::noV5 ? pl::Loader::noV5 : pl::Loader::unknown, game, r.inLegacy);
+		std::vector<std::uint8_t> b;
+		std::string               err;
+		if (!read_file(log_dir() + evidence::kFileName, b, err)) {
+			return {};
+		}
+		return evidence::parse(std::string_view(reinterpret_cast<const char*>(b.data()), b.size()));
 	}
 
 	void classify(Row& r, std::uint32_t game)
 	{
-		r.res = pl::place(r.facts, game ? game : pl::pack(1, 7, 104), g.legacyRuntime, r.inLegacy, g.force, g.skse);
-		refine(r, game ? game : pl::pack(1, 7, 104));
+		static const std::vector<evidence::Record> seen = seen_records();
+		using V = alprobe::Verdict;
+		const auto          v = r.probe.verdict;
+		const std::uint32_t gv = game ? game : pl::pack(1, 7, 104);
+		r.res = pl::decide(r.facts, gv, g.legacyRuntime, r.inLegacy, g.force, g.skse,
+			v == V::readsV5 ? pl::Loader::readsV5 : v == V::noV5 ? pl::Loader::noV5 : pl::Loader::unknown,
+			evidence::observed(evidence::lookup(seen, narrow(r.file), r.stamp, r.fileSize, gv)));
 		if (!game) {
 			r.res.text = "(game version not picked, 1.7.104 assumed) " + r.res.text;
 		}
 		// Only the copy the game uses can move, and only when the setup is understood. From the normal folder only what
 		// the bridge can run; anything in Legacy can go back. vfs::plan checks the move itself before anything happens.
-		r.canMove = r.exposed && !r.ambiguous && g.setupProblems.empty() && (r.inLegacy || r.res.advice == pl::Advice::toLegacy);
+		// A plugin the advice leaves alone can still be moved by hand when the bridge can run it (it is never ticked).
+		r.canMove = r.exposed && !r.ambiguous && g.setupProblems.empty() &&
+		            (r.inLegacy || r.res.advice == pl::Advice::toLegacy || (r.res.advice == pl::Advice::ok && r.res.target.translate && r.facts.hasLoad));
 		if (game && game < pl::pack(1, 6, 640)) {
 			// SKSE-Bridge does not run on this game (1.5.97 and older): no advice, nothing to move.
 			const bool plugin = r.res.advice != pl::Advice::none;
@@ -1768,6 +1779,8 @@ namespace
 			r.sha256 = rep.sha256;
 			r.facts = facts_of(rep, file);
 			r.built = build_date(rep.timeDateStamp);
+			r.stamp = rep.timeDateStamp;
+			r.fileSize = rep.fileSize;
 			{
 				std::vector<std::uint8_t> bytes;
 				std::string               err;

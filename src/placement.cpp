@@ -287,6 +287,84 @@ namespace bridge::placement
 		}
 	}
 
+	Result decide(const Facts& f, std::uint32_t game, std::uint32_t legacyRuntime, bool inLegacy, bool force, std::uint32_t skseVersion,
+		Loader loader, const Observed& seen)
+	{
+		Result r = place(f, game, legacyRuntime, inLegacy, force, skseVersion);
+		if (r.advice == Advice::none || f.isBridge || !f.hasVersion) {
+			return r;
+		}
+		using K = Observed::Kind;
+		const std::string here = ver_short(game);
+		const std::string as = r.target.target ? " as a " + ver_short(r.target.target) + " plugin" : std::string();
+		const bool        bridgeCan = r.target.translate && f.hasLoad;
+		const bool        move = r.advice == Advice::toLegacy || r.advice == Advice::toPlugins;
+		const std::string on = seen.date.empty() ? std::string() : " on " + seen.date;
+		std::string       quoted = seen.text;
+		if (quoted.size() > 300) {
+			quoted = quoted.substr(0, 300) + "...";
+		}
+		for (auto& c : quoted) {
+			c = (c == '\n' || c == '\r' || c == '\t') ? ' ' : c;
+		}
+
+		if (!inLegacy) {
+			if (seen.kind == K::ran) {
+				// It was loaded by SKSE and the session reached the main menu: whatever the file looks like, it loads here.
+				r.advice = Advice::ok;
+				r.strong = false;
+				r.nativeOk = true;
+				r.text = "Works where it is: SKSE loaded it on " + here + " and the game reached the main menu" + on;
+				return r;
+			}
+			if (seen.kind == K::message && seen.addressLibraryError) {
+				r.nativeOk = false;
+				if (bridgeCan) {
+					r.advice = Advice::toLegacy;
+					r.strong = true;
+					r.text = "Stopped the game on " + here + on + " with: \"" + quoted + "\". SKSE-Bridge can run it from Legacy" + as;
+				} else {
+					r.advice = Advice::unsupported;
+					r.strong = false;
+					r.text = "Stopped the game on " + here + on + " with: \"" + quoted + "\". SKSE-Bridge would not translate it either (" + r.target.why +
+					         "): it needs a build for " + here;
+				}
+				return r;
+			}
+			if (move && !r.strong) {
+				// place() only suspects (loader markers): not advice.
+				r.advice = Advice::ok;
+				r.text = "SKSE loads it directly for " + here + ". Not yet seen running on this game version: nothing to do. If it stops the game "
+				         "with an Address Library error, SKSE-Bridge records that and asks to move it at the next start";
+			}
+			if (r.advice == Advice::ok && r.skseLoads && game17(game) && loader == Loader::noV5) {
+				r.text += ". Note (code analysis, not certain): its Address Library loader shows no support for the 1.7 format";
+			}
+			if (seen.kind == K::message) {
+				r.text += ". It showed a message" + on + ": \"" + quoted + "\" (not an Address Library problem; moving it does not help)";
+			}
+			return r;
+		}
+
+		if (r.advice == Advice::toPlugins && !r.strong) {
+			if (seen.kind == K::ran) {
+				r.strong = true;
+				r.text = "SKSE loaded it directly on " + here + " and the game reached the main menu" + on +
+				         "; SKSE-Bridge does not translate it, so it does not need Legacy";
+			} else {
+				r.advice = Advice::ok;
+				r.text = "SKSE-Bridge loads it without translation (" + r.target.why + "). Leave it; whether it also works directly under SKSE on " +
+				         here + " has not been seen";
+			}
+		}
+		if (r.advice == Advice::toPlugins && seen.kind == K::message && seen.addressLibraryError) {
+			r.advice = Advice::ok;
+			r.strong = false;
+			r.text = "Stays in Legacy: loaded directly by SKSE on " + here + on + " it stopped the game with: \"" + quoted + "\"";
+		}
+		return r;
+	}
+
 	const char* advice_name(Advice a) noexcept
 	{
 		switch (a) {

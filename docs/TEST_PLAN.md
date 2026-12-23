@@ -121,3 +121,19 @@ Same SKSE-Bridge.dll on each game version you have (1.6.640, 1.6.1170, 1.7.x):
    the crash at FreeCooking.dll+0xF819D.
 2. Send `SKSE-Bridge.log` with every `[vm-shadow]` line, especially `UNRESOLVED` and `<game code>`.
 3. Answer No on a second launch (edit the decisions file): the old crash must come back (negative control).
+
+## Observation records (0.9.1)
+
+1. Start the game to the main menu with a few native plugins. Log: `[observe] watching message boxes ...` at preload,
+   then `[observe] main menu reached: N plugin(s) loaded directly by SKSE recorded`. `SKSE-Bridge-observed.txt` has one
+   `v1|ran|...` line per native plugin and none for plugins in `Legacy\`.
+2. Run the Mover: those plugins read "Works where it is: SKSE loaded it on 1.7.104 and the game reached the main menu";
+   none is ticked or listed as unclear.
+3. Put a plugin that fails on 1.7 (DynamicStealingBlockingSKSE) in `Data\SKSE\Plugins`. Start: its own error box
+   appears and the game ends. Log of that run: `[observe] message box from DynamicStealingBlockingSKSE.dll (found by
+   call stack|caption) ... [Address Library error]; recorded`. Note which of the two found it.
+4. Start again: the startup dialog names the plugin with the quoted error; Yes opens the Mover with it ticked. After
+   the move the game starts and the plugin runs from Legacy.
+5. A plugin that shows a message box that is not an Address Library error (missing requirement): recorded, shown as a
+   note, no move suggested.
+

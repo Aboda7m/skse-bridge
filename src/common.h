@@ -13,6 +13,7 @@
 #endif
 #include <windows.h>
 
+#include "evidence.h"
 #include "placement.h"
 
 #include <algorithm>
@@ -303,6 +304,12 @@ namespace bridge
 	void skse_proxy_loading(const std::string& file);  // "" when SKSEPlugin_Load returned
 	void skse_proxy_declare(const std::string& file, const std::string& pluginName, std::uint32_t version);
 	const void* (*skse_proxy_plugin_info())(const char*);  // GetPluginInfo for hosted plugins
+	bool skse_proxy_hosts(HMODULE mod);  // a module the bridge loaded from the Legacy folder
+
+	// ---- observe.cpp : what directly loaded plugins do on this game (evidence.h), for the placement advice ----
+	void observe_install(const std::wstring& legacyDir, const Version& game);  // SKSEPlugin_Preload / Load, main thread
+	void observe_ran();                                                         // at kDataLoaded
+	std::vector<evidence::Record> observe_read();                               // the records kept so far
 
 	// ---- interpose.cpp : per-module import-table interposer ----
 	struct InterposeConfig

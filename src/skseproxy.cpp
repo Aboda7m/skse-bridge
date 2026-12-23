@@ -249,6 +249,7 @@ namespace bridge
 				cb(msg);  // no exception filter: a crash here must stay a crash (the fault log records it)
 			}
 			if (from == "skse" && msg->type == 8) {  // kDataLoaded: most plugins have installed their hooks by now
+				observe_ran();  // every plugin SKSE loaded directly got through startup
 				patch_audit_flush("after kDataLoaded");
 				vt_adapt_sync_all("after kDataLoaded");
 				vm_shadow_report("after kDataLoaded");
@@ -834,6 +835,18 @@ namespace bridge
 		}
 	}
 
+	bool skse_proxy_hosts(HMODULE mod)
+	{
+		const auto a = reinterpret_cast<std::uintptr_t>(mod);
+		AcquireSRWLockShared(&g_lock);
+		bool found = false;
+		for (const auto& m : g_modules) {
+			found = found || m.base == a;
+		}
+		ReleaseSRWLockShared(&g_lock);
+		return found;
+	}
+
 	void skse_proxy_init(const SKSEInterface* real, bool fanout, bool cosaveMux)
 	{
 		g_real = real;
@@ -864,6 +877,20 @@ namespace bridge
 				g_proxySer.rest[3] = reinterpret_cast<void*>(&mux_next);
 				g_proxySer.rest[4] = reinterpret_cast<void*>(&mux_read);
 				// rest[5] ResolveHandle, rest[6] ResolveFormId: forwarded (valid while the bridge's load callback runs)
+			}
+		}
+		// The bridge's own listener for SKSE's messages (kDataLoaded for observe_ran, kPreLoadGame for the co-save import),
+		// whether or not a hosted plugin registers one. Only with fan-out: without it hosted plugins register under the
+		// bridge's handle themselves, and SKSE keeps one listener per handle and sender.
+		if (g_fanout && g_realMsg) {
+			AcquireSRWLockExclusive(&g_lock);
+			g_registered.push_back("skse");
+			ReleaseSRWLockExclusive(&g_lock);
+			if (!g_realMsg->RegisterListener(g_hostHandle, "SKSE", reinterpret_cast<void*>(&fanout))) {
+				AcquireSRWLockExclusive(&g_lock);
+				g_registered.erase(std::find(g_registered.begin(), g_registered.end(), std::string("skse")));
+				ReleaseSRWLockExclusive(&g_lock);
+				logf("skse proxy: SKSE refused the bridge's own message listener");
 			}
 		}
 		logf("skse proxy: host handle %u, messaging %s (v%u), serialization %s", g_hostHandle,

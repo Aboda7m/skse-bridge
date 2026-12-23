@@ -95,4 +95,32 @@ namespace bridge::placement
 	void apply_loader(Result& r, Loader l, std::uint32_t game, bool inLegacy);
 	// Whether apply_loader can change this result (so a caller can skip the analysis).
 	[[nodiscard]] bool loader_matters(const Result& r, std::uint32_t game, bool inLegacy) noexcept;
+
+	// What the game was seen doing with this exact file on this game version when SKSE loaded it directly
+	// (src/evidence.h; the caller looks the record up and classifies the message).
+	struct Observed
+	{
+		enum class Kind
+		{
+			none,     // never seen loaded directly on this game version
+			ran,      // loaded by SKSE and the session reached the main menu
+			message,  // showed a message box from its own code
+		};
+		Kind        kind{ Kind::none };
+		bool        addressLibraryError{ false };  // message: its Address Library / runtime detection failed, and the
+		                                           // library for this game is installed (so the plugin is the cause)
+		std::string text;                          // message: caption and text of the box
+		std::string date;                          // "2026-12-23"
+	};
+
+	// The advice shown to the user. A move is advised only on certain grounds:
+	//   - SKSE's own rule refuses the plugin for this game (skse_check) and the bridge can host it;
+	//   - the plugin stopped with an Address Library error when SKSE loaded it on this game (Observed), and the bridge can
+	//     host it;
+	//   - a plugin in Legacy declares this game itself (V5 flag or its version list), or ran directly on it before, and the
+	//     bridge does not translate it.
+	// Everything place() and apply_loader() only suspect (loader markers, code analysis) is reported as "leave it", with
+	// the suspicion as a note. So the result is never a non-strong toLegacy / toPlugins.
+	[[nodiscard]] Result decide(const Facts& f, std::uint32_t game, std::uint32_t legacyRuntime, bool inLegacy, bool force, std::uint32_t skseVersion,
+		Loader loader, const Observed& seen);
 }

@@ -113,6 +113,17 @@ own code.
 
 ## What's new in 0.8.9 (experimental)
 
+- **Advice from what the game did, not from how a DLL looks.** A move between `Data\SKSE\Plugins` and `Legacy\` is
+  suggested only on certain grounds: SKSE's own rule refuses the plugin for this game; or the plugin stopped the game
+  with an Address Library error when SKSE loaded it (the error is quoted); or a plugin in Legacy declares this game
+  itself. The bridge records two things about plugins SKSE loads directly (`SKSE-Bridge-observed.txt` next to the
+  log, `[observe]` lines): every message box shown from a plugin's code, and which plugins were loaded when the main
+  menu was reached. A plugin seen running on this game version is reported as "works where it is" and never offered
+  a move. A plugin that stops the game is named at the next start, with its own error text, and the Mover ticks it.
+  Everything else is left alone: loader markers and the code analysis of the Address Library loader are shown as a
+  note at most. A record is for one build of a DLL on one game version. First start after installing a plugin that
+  cannot read this game's Address Library: the game still stops once with the plugin's own error; the next start
+  offers the move.
 - **Startup check for plugins in the wrong folder.** Before any other plugin runs (`SKSEPlugin_Preload`, SKSE 2.2.7 and
   later; at the start of `SKSEPlugin_Load` on older SKSE), SKSE-Bridge reads every DLL in `Data\SKSE\Plugins` and in
   `Legacy` and decides, for the running game, where each one runs. Both directions and every supported game:

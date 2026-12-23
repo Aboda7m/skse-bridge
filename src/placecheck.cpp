@@ -3,8 +3,7 @@
 // SKSE-Bridge-Mover.exe opens with the findings; the files are moved by the Mover, never from inside the game (under
 // Mod Organizer the game sees a virtual Data folder, and a move there would land in MO2's overwrite folder).
 #include "common.h"
-#include "alprobe.h"
-#include "idscan.h"
+#include "evidence.h"
 
 // common.h uses WIN32_LEAN_AND_MEAN, which leaves out OLE: objbase.h defines `interface`, which exdisp.h needs (MSVC).
 #include <objbase.h>
@@ -273,6 +272,7 @@ namespace bridge
 		}
 		const DWORD       t0 = GetTickCount();
 		std::vector<Item> items;
+		const auto        seen = observe_read();
 		for (int pass = 0; pass < 2; ++pass) {
 			const std::wstring dir = pass ? p.legacyDir : root;
 			for (const auto& f : dlls_in(dir)) {
@@ -281,24 +281,15 @@ namespace bridge
 				it.file = f;
 				it.inLegacy = pass == 1;
 				it.sha256 = rep.sha256;
-				it.res = placement::place(facts_of(rep, f), game, p.legacyRuntime.pack(), it.inLegacy, p.force, p.skseVersion);
-				// On 1.7, where SKSE loads the plugin but its CommonLib loader is not known from its markers, read the
-				// loader's format check from its code (the same analysis as the Mover's; ~10-50 ms per DLL, only these).
-				if (placement::loader_matters(it.res, game, it.inLegacy) && !it.res.strong &&
-					(it.res.advice == placement::Advice::toLegacy || it.res.advice == placement::Advice::toPlugins)) {
-					std::vector<std::uint8_t> bytes;
-					std::string               err;
-					idscan::Image             img;
-					if (read_file(dir + f, bytes, err) && idscan::parse(bytes, img)) {
-						const auto pr = alprobe::probe(img);
-						logf("placement: %s%s loader: %s (%s)", it.inLegacy ? "Legacy\\" : "", narrow(f).c_str(), alprobe::verdict_name(pr.verdict),
-							pr.why.c_str());
-						placement::apply_loader(it.res,
-							pr.verdict == alprobe::Verdict::readsV5 ? placement::Loader::readsV5
-							: pr.verdict == alprobe::Verdict::noV5  ? placement::Loader::noV5
-							                                        : placement::Loader::unknown,
-							game, it.inLegacy);
-					}
+				// Advice only on certain grounds (placement::decide): SKSE's own rule, or what this exact file did on this game
+				// when SKSE loaded it (observe.cpp records it). The DLL's loader is not analysed here.
+				const auto rec = evidence::lookup(seen, narrow(f), rep.timeDateStamp, rep.fileSize, game);
+				it.res = placement::decide(facts_of(rep, f), game, p.legacyRuntime.pack(), it.inLegacy, p.force, p.skseVersion, placement::Loader::unknown,
+					evidence::observed(rec));
+				if (rec.kind != evidence::Kind::none) {
+					logf("placement: %s%s seen on %s: %s%s", it.inLegacy ? "Legacy\\" : "", narrow(f).c_str(), evidence::date(rec.when).c_str(),
+						rec.kind == evidence::Kind::ran ? "ran through startup under SKSE" : ("message \"" + rec.text + "\"").c_str(),
+						rec.kind == evidence::Kind::message && rec.libraryMissing ? " (no Address Library file was installed)" : "");
 				}
 				items.push_back(std::move(it));
 			}

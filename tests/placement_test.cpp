@@ -257,6 +257,66 @@ int main()
 		case_("DLL that is not an SKSE plugin", n, k17104, false, Advice::none, false);
 	}
 
+	// decide(): the advice shown to users. Moves only on certain grounds; suspicion is never advice.
+	{
+		const Observed none, ran{ Observed::Kind::ran, false, "", "2026-12-23" };
+		const Observed al{ Observed::Kind::message, true, "X.dll: REL/Relocation.h(613): failed to open address library file", "2026-12-23" };
+		const Observed other{ Observed::Kind::message, false, "X.dll: PapyrusExtender is required", "2026-12-23" };
+		const auto     d = [&](const Facts& f, std::uint32_t game, bool leg, Loader l, const Observed& o) { return decide(f, game, k1170, leg, false, 0, l, o); };
+		const auto     is = [&](const Result& r, Advice a, bool strong) { return r.advice == a && r.strong == strong; };
+		const auto     weak = [](const Result& r) { return (r.advice == Advice::toLegacy || r.advice == Advice::toPlugins) && !r.strong; };
+
+		// Never a non-strong move, whatever the facts, loader verdict and observation
+		bool anyWeak = false;
+		for (const Facts& f : { old_ng(k2026), old_ng(k2024), unknown_ng(k2026), new_ng(k2026), v5(), only_for(k1170), only_for(k17104) }) {
+			for (const auto game : { k640, k1170, k1799, k17104 }) {
+				for (const bool leg : { false, true }) {
+					for (const auto l : { Loader::unknown, Loader::readsV5, Loader::noV5 }) {
+						for (const Observed* o : { &none, &ran, &al, &other }) {
+							anyWeak = anyWeak || weak(d(f, game, leg, l, *o));
+						}
+					}
+				}
+			}
+		}
+		expect(!anyWeak, "decide never returns an unclear (non-strong) move: 7 plugins x 4 games x 2 folders x 3 loaders x 4 observations");
+
+		// The reported false positives: SKSE loads the plugin, the loader only looks old
+		expect(is(d(old_ng(k2026), k17104, false, Loader::unknown, none), Advice::ok, false), "decide old NG 2026, never seen: leave it");
+		expect(is(d(old_ng(k2026), k17104, false, Loader::noV5, none), Advice::ok, false), "decide old NG 2026, code analysis says no format 5: still leave it (note only)");
+		expect(d(old_ng(k2026), k17104, false, Loader::noV5, none).text.find("not certain") != std::string::npos, "decide the code analysis appears as a note");
+		expect(is(d(unknown_ng(k2026), k17104, false, Loader::unknown, none), Advice::ok, false), "decide NG without loader markers, never seen: leave it");
+		expect(is(d(old_ng(k2026), k17104, false, Loader::noV5, ran), Advice::ok, false) &&
+		           d(old_ng(k2026), k17104, false, Loader::noV5, ran).text.find("not certain") == std::string::npos,
+			"decide seen running: works where it is, and no note from the code analysis");
+		// Certain grounds
+		expect(is(d(old_ng(k2024), k17104, false, Loader::unknown, none), Advice::toLegacy, true), "decide SKSE refuses it (must be recompiled): to Legacy");
+		expect(is(d(only_for(k1170), k17104, false, Loader::unknown, none), Advice::toLegacy, true), "decide lists only 1.6.1170: to Legacy");
+		const Result stopped = d(old_ng(k2026), k17104, false, Loader::unknown, al);
+		expect(is(stopped, Advice::toLegacy, true) && stopped.text.find("failed to open address library file") != std::string::npos,
+			"decide stopped the game with an Address Library error: to Legacy, quoting the error");
+		expect(is(d(old_ng(k2026), k17104, false, Loader::unknown, other), Advice::ok, false) &&
+		           d(old_ng(k2026), k17104, false, Loader::unknown, other).text.find("moving it does not help") != std::string::npos,
+			"decide a message that is not an Address Library error: no move");
+		{
+			Facts shared = old_ng(k2026);
+			shared.iddbShared = true;  // the bridge would not translate it
+			expect(is(d(shared, k17104, false, Loader::unknown, al), Advice::unsupported, false), "decide Address Library error, bridge cannot translate it: unsupported, no move");
+		}
+		expect(is(d(old_ng(k2024), k17104, false, Loader::unknown, ran), Advice::ok, false), "decide seen running wins over the modelled SKSE rule");
+		// In Legacy
+		expect(is(d(old_ng(k2026), k17104, true, Loader::readsV5, none), Advice::ok, false), "decide Legacy, translated: stays (reading format 5 is no reason to move back)");
+		expect(is(d(v5(), k17104, true, Loader::unknown, none), Advice::toPlugins, true), "decide Legacy, declares 1.7 (V5): back to Plugins");
+		expect(is(d(v5(), k17104, true, Loader::unknown, al), Advice::ok, false), "decide Legacy, V5 but it stopped the game when loaded directly: stays");
+		{
+			Facts shared = old_ng(k2026);
+			shared.iddbShared = true;
+			expect(is(d(shared, k17104, true, Loader::unknown, none), Advice::ok, false), "decide Legacy, untranslated, never seen directly: leave it");
+			expect(is(d(shared, k17104, true, Loader::unknown, ran), Advice::toPlugins, true), "decide Legacy, untranslated, ran directly before: back to Plugins");
+		}
+		expect(is(d(old_ng(k2026), k1170, false, Loader::unknown, none), Advice::ok, false), "decide 1.6.1170 game: nothing to do");
+	}
+
 	expect(ver_str(k17104) == "1.7.104.0" && ver_short(k640) == "1.6.640", "ver   formatting");
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
