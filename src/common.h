@@ -352,6 +352,10 @@ namespace bridge
 	void patch_audit_after(void* addr, DWORD newProtect, BOOL ok);
 	// compat\<plugin>.patches: "allow <ID>+0x<offset>" lines; such writes are never blocked.
 	void patch_audit_allow(const std::string& module, const std::vector<std::pair<std::uint64_t, std::uint64_t>>& sites);
+	// Hook-site map (sitemap.h): 5-byte hooks at calls that moved inside a changed function are written where the call is now.
+	// Used only when `game` is the build the table maps to and the plugin targets the build it maps from.
+	void patch_audit_sites(const Version& game, bool enabled);
+	void patch_audit_settle();  // call when no hosted plugin is inside a handler: writes the hooks queued for their new place
 	void patch_audit_flush(const char* when, const std::string& onlyModule = {});  // logs writes whose protection was never restored, and a summary
 
 	// ---- vtadapt.cpp : vtables that gained slots in 1.7.99, answered in the plugin's layout ----

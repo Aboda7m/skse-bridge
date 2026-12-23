@@ -1,0 +1,15 @@
+{
+ "call: mapped, moved": 21813,
+ "call: mapped, same offset": 36136,
+ "call: no counterpart": 2238,
+ "call: target has no shared ID": 834,
+ "call: weak context": 1507,
+ "changed": 5678,
+ "functions": 88772,
+ "functions in table": 5351,
+ "identical bytes": 7000,
+ "moved": 21813,
+ "same code (addresses differ)": 76094,
+ "sites": 57949,
+ "table bytes": 151151
+}

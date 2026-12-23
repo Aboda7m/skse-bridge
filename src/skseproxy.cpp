@@ -248,6 +248,7 @@ namespace bridge
 				});
 				cb(msg);  // no exception filter: a crash here must stay a crash (the fault log records it)
 			}
+			patch_audit_settle();  // every handler has returned: hooks queued for a moved call site go in now
 			if (from == "skse" && msg->type == 8) {  // kDataLoaded: most plugins have installed their hooks by now
 				observe_ran();  // every plugin SKSE loaded directly got through startup
 				patch_audit_flush("after kDataLoaded");

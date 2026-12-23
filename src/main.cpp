@@ -37,6 +37,7 @@ namespace bridge
 			bool                      faultLog{ true };
 			bool                      messagingFanout{ true };
 			bool                      patchAudit{ true };
+			bool                      moveHooks{ true };    // [Compatibility] move_hooks: hook-site map (sitemap.h)
 			bool                      patchGuard{ true };
 			bool                      vtableAdapt{ true };  // [Compatibility] vtable_adapt: changed vtables in the plugin's layout
 			bool                      presentPluginPath{ true };
@@ -151,6 +152,7 @@ namespace bridge
 			c.messagingFanout = ini_bool(ini, L"Compatibility", L"messaging_fanout", true);
 			c.patchAudit = ini_bool(ini, L"Diagnostics", L"patch_audit", true);
 			c.patchGuard = ini_bool(ini, L"Compatibility", L"patch_guard", true);
+			c.moveHooks = ini_bool(ini, L"Compatibility", L"move_hooks", true);
 			c.vtableAdapt = ini_bool(ini, L"Compatibility", L"vtable_adapt", true);
 			c.presentPluginPath = ini_bool(ini, L"Compatibility", L"present_plugin_path", true);
 			c.cosaveMux = ini_bool(ini, L"Compatibility", L"cosave_multiplex", true);
@@ -1206,6 +1208,7 @@ extern "C"
 			logf("preflight: %s%s", pf.ok ? "ok" : "FAILED: ", pf.ok ? "" : pf.why.c_str());
 			if (pf.ok && c.patchAudit) {
 				patch_audit_init(pf.entries, c.patchGuard);
+				patch_audit_sites(pf.real, c.patchGuard && c.moveHooks);
 			}
 		}
 		if (c.faultLog && !c.dryRun) {

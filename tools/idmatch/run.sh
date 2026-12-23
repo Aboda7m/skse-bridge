@@ -11,3 +11,8 @@ new=${SKB_EXE_NEW:-$(python3 -B -c "import sys; sys.path.insert(0, '$here/../../
 "$out/dump" "$old" > "$out/old.txt"
 "$out/dump" "$new" > "$out/new.txt"
 SKB_EXE_OLD="$old" SKB_EXE_NEW="$new" python3 -B "$here/match.py" "$out"
+# Hook-site table (src/sitemap_data.inc): where the calls of changed functions are in the newer build. Needs pefile, capstone.
+lib="$here/../../Address Library/SKSE/Plugins"
+python3 -B "$here/sites.py" "$old" "$new" "$lib/versionlib-1-6-1170-0.bin" "$lib/versionlib-1-7-104-0.bin" \
+    "$here/../../docs/research/1.7-transition/evidence/matched_ids.csv" "$here/../../src/sitemap_data.inc" \
+    "$here/../../docs/research/1.7-transition/evidence/hook_sites_stats.json"

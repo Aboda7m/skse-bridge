@@ -154,3 +154,28 @@ keyboard). To check on Windows with the MSVC build:
 6. Windows high-contrast mode on: system colours everywhere, everything readable.
 7. Narrator / screen readers: the plugin list is a custom control and is not announced row by row (known gap).
 
+## Hook-site map (move_hooks)
+
+Not covered by `tests/run.sh`: the part that acts on the running game (`patchaudit.cpp`: undoing the plugin's write,
+writing the hook at the new place, correcting the saved pointer). Needs 1.7.104 and a 1.6.1170 plugin in `Legacy\`.
+
+1. Start the game. `SKSE-Bridge.log` must have `hook-site map: on (move_hooks=1; table 1.6.1170 -> 1.7.104: 57949
+   sites in 5351 changed functions, 21813 of them moved; 5351 functions placed)`. On any other game version:
+   `off: the table is not for this game version`.
+2. A plugin whose hook sits at a call that did not move (Equipment Toggle 2, Immersive Activate, Flat Map Markers):
+   its `[patch]` line says `the same call/jmp as in the plugin's runtime, at the same offset (hook-site map ...)` with
+   no `WARNING`, and the plugin behaves as before.
+3. A plugin with a hook at a call that moved (known case: a call hook at ID 40445+0x282, which is +0x268 in
+   1.7.104). Expected lines, in order: `5 bytes at ... undone: in the plugin's runtime this is the call/jmp at ID
+   40445+0x282; in this game that call is at +0x268`, then after the plugin's load or message handler
+   `hook MOVED, written at SkyrimSE.exe+0x... (ID 40445+0x268)` with `corrected in N place(s) of its data`, and the
+   summary line ends in `1 moved`. Then use the plugin feature in game: it must work and the game must not crash
+   when the hooked code runs (this is the step that proves the saved pointer is right).
+4. If the line says `corrected in 0 place(s)` and `a call to the old value is sent on to the right function`: use
+   the feature several times; any crash in the fault log with the plugin's module on the stack means the redirect
+   did not catch the call. Report the plugin.
+5. `moved hook NOT written ... where the plugin keeps it was not found`: the hook was left out on purpose; the
+   plugin feature is missing, the game is intact.
+6. `move_hooks=0`: the same plugin gets the old `BLOCKED`/`WARNING` lines and nothing is moved.
+7. Two hosted plugins hooking the same moved call: both `hook MOVED` lines appear, the second one's "function the
+   call goes to" is the first plugin's code, and both features work.

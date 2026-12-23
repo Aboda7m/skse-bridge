@@ -113,6 +113,13 @@ own code.
 
 ## What's new in 0.8.9 (experimental)
 
+- **Hooks inside changed game functions go to the right call.** Between 1.6.1170 and 1.7.104 the code of 5,351 game
+  functions changed. A plugin that hooks "ID + offset" inside one of them used to get a warning when its offset still
+  landed on a call, and a refusal when it did not. The bridge now carries a table, made from both executables, of
+  57,949 calls in those functions: 36,136 are at the same offset (the hook is confirmed), 21,813 moved (a 5-byte
+  call/jmp hook or NOP fill is written where the call is now, and the original-function pointer the plugin saved is
+  corrected). 1.6.1170 plugins on 1.7.104 only; `[Compatibility] move_hooks=0` turns it off. Not yet tested in game.
+  Details and limits: `docs/research/1.7-transition/HOOK-SITES.md`.
 - **New Mover interface, dark by default.** The Mover opens in a dark theme whatever Windows is set to; **Settings**
   (top right) switches to the light theme, and the choice is kept (`%LOCALAPPDATA%\SKSE-Bridge-Mover\settings.ini`).
   Every control is drawn by the Mover itself, so both themes look the same on Windows 10 and 11: the plugin list

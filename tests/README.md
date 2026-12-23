@@ -7,6 +7,11 @@ clang++, any OS). They exercise the real decision code (`src/patchsite.cpp`, `sr
 
 - `patchguard_test.cpp`: instruction lengths, the ID 40445 case (byte windows of that one call site from
   SkyrimSE.exe 1.6.1170 and 1.7.104), and one case per write shape and verdict.
+- `sitemap_test.cpp`: the hook-site table (`src/sitemap.cpp`): decoding, the ID 40445 case (+0x282 -> +0x268), the
+  five hooks of plugins whose source was read (function changed, call did not move), lookups by game address
+  including the ambiguous cases, and the arithmetic of moving a 5-byte hook.
+- `real_sites.py`: every entry of the table against the real 1.6.1170 and 1.7.104 executables, from raw bytes: same
+  call/jmp opcode at both places, same target by Address Library ID, sites in order. Skipped when absent.
 - `vtchange_test.cpp`: the per-subobject vtable rule (defect V1) and the four interfaces added for V2, with base
   lists copied from SkyrimSE.exe 1.7.104 (`ThirdPersonState`, `JournalMenu`, `LookHandler`, ...).
 - `real_vtables.py`: the same rule on every vtable of the real 1.6.1170 and 1.7.104 executables. A vtable must be

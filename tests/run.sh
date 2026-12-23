@@ -34,3 +34,7 @@ ${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -o "$here/build/mover_test" "$h
 # Address Library loader probe on the real plugin DLLs in example-sources/ (skipped when they are not on this machine).
 ${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -o "$here/build/alprobe_test" "$here/alprobe_test.cpp" "$here/../src/alprobe.cpp" "$here/../src/idscan.cpp" "$here/../src/insnlen.cpp"
 "$here/build/alprobe_test" "$here/.."
+# Hook-site map: table decoding, lookups by address, hook arithmetic; then every table entry against the real executables.
+${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -o "$here/build/sitemap_test" "$here/sitemap_test.cpp" "$here/../src/sitemap.cpp"
+"$here/build/sitemap_test"
+python3 -B "$here/real_sites.py" "$here/build/sitemap_test"

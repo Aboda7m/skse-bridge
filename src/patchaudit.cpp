@@ -38,9 +38,11 @@
 // code. Other libraries may react differently; every refusal is logged with the plugin name.
 #include "common.h"
 #include "patchsite.h"
+#include "sitemap.h"
 #include "trace.h"
 
 #include <algorithm>
+#include <atomic>
 #include <deque>
 #include <map>
 
@@ -63,11 +65,16 @@ namespace bridge
 			std::size_t    n;
 			std::string    where;
 			std::string    note;
+			// A hook-site move (see Move below): the call this 5-byte write means is at newAddr in this game.
+			bool                        move{ false };
+			std::uintptr_t              newAddr{ 0 };
+			std::uint64_t               siteId{ 0 }, siteOld{ 0 }, siteNew{ 0 };
+			std::vector<std::uint64_t*> known;
 		};
 
 		struct Counts
 		{
-			unsigned ok{ 0 }, warned{ 0 }, blocked{ 0 }, notRestored{ 0 };
+			unsigned ok{ 0 }, warned{ 0 }, blocked{ 0 }, notRestored{ 0 }, moved{ 0 };
 		};
 
 		SRWLOCK                       g_lock = SRWLOCK_INIT;
@@ -343,6 +350,289 @@ namespace bridge
 			va_end(ap);
 			logf("%s", buf);
 		}
+
+		// ---- hook-site moves (sitemap.h) ----
+		// A plugin built for the table's older build writes a 5-byte hook at "ID + offset" inside a function that
+		// changed, and the table says the call it means is at another offset in this game. The plugin cannot be told
+		// to write elsewhere, so its write is let through, undone as soon as its protection call for the place comes
+		// (or at the next settle), and the same hook is written at the call's place in this game once the plugin's
+		// handler has returned (patch_audit_settle). The plugin also read "the function this call goes to" from the
+		// old place, which is not a call here: that value is found in the plugin's own data and corrected.
+		struct Move
+		{
+			std::string                 module, where;
+			std::uintptr_t              oldAddr{ 0 }, newAddr{ 0 };
+			std::uint64_t               id{ 0 }, oldOff{ 0 }, newOff{ 0 };
+			std::uint8_t                wrote[5]{};
+			sitemap::Written            kind{ sitemap::Written::nothing };
+			std::uint64_t               saved{ 0 };  // what the plugin read at the old place as the call's target
+			std::vector<std::uint64_t*> known;       // places in the plugin that held that value before the hook
+		};
+		bool              g_sites = false;
+		sitemap::Index    g_siteIndex;
+		std::vector<Move> g_moves;
+
+		// A saved "original function" that is not code and was not found in the plugin's data (kept on the heap): a call
+		// to it faults at that address, and this sends it on to the function the plugin meant.
+		struct Redirect
+		{
+			std::atomic<std::uint64_t> from{ 0 }, to{ 0 };
+		};
+		Redirect              g_redirect[64];
+		std::atomic<unsigned> g_redirects{ 0 };
+		PVOID                 g_redirectVeh = nullptr;
+
+		LONG CALLBACK on_redirect(EXCEPTION_POINTERS* ep)
+		{
+			if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) {
+				return EXCEPTION_CONTINUE_SEARCH;
+			}
+			const std::uint64_t ip = ep->ContextRecord->Rip;
+			const unsigned      n = g_redirects.load(std::memory_order_acquire);
+			for (unsigned i = 0; i < n; ++i) {
+				if (g_redirect[i].from.load(std::memory_order_relaxed) == ip) {
+					ep->ContextRecord->Rip = g_redirect[i].to.load(std::memory_order_relaxed);
+					return EXCEPTION_CONTINUE_EXECUTION;
+				}
+			}
+			return EXCEPTION_CONTINUE_SEARCH;
+		}
+
+		bool add_redirect(std::uint64_t from, std::uint64_t to)
+		{
+			const unsigned n = g_redirects.load(std::memory_order_relaxed);
+			if (n >= std::size(g_redirect)) {
+				return false;
+			}
+			if (!g_redirectVeh && !(g_redirectVeh = AddVectoredExceptionHandler(1, &on_redirect))) {
+				return false;
+			}
+			// Keep the address from ever becoming code: reserve its 64 KB block when nothing is there.
+			MEMORY_BASIC_INFORMATION mbi{};
+			if (VirtualQuery(reinterpret_cast<const void*>(from), &mbi, sizeof(mbi)) && mbi.State == MEM_FREE) {
+				VirtualAlloc(reinterpret_cast<void*>(from & ~0xFFFFull), 0x10000, MEM_RESERVE, PAGE_NOACCESS);
+			}
+			g_redirect[n].from.store(from, std::memory_order_relaxed);
+			g_redirect[n].to.store(to, std::memory_order_relaxed);
+			g_redirects.store(n + 1, std::memory_order_release);
+			return true;
+		}
+
+		bool poke(std::uintptr_t at, const std::uint8_t* bytes, std::size_t n)
+		{
+			DWORD old = 0, tmp = 0;
+			if (!::VirtualProtect(reinterpret_cast<void*>(at), n, PAGE_EXECUTE_READWRITE, &old)) {
+				return false;
+			}
+			std::memcpy(reinterpret_cast<void*>(at), bytes, n);
+			::VirtualProtect(reinterpret_cast<void*>(at), n, old, &tmp);
+			FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<const void*>(at), n);
+			return true;
+		}
+
+		// Every 8-byte place in the plugin's writable sections that holds `value`.
+		std::vector<std::uint64_t*> find_saved(const std::string& module, std::uint64_t value)
+		{
+			std::vector<std::uint64_t*> out;
+			const HMODULE               mod = GetModuleHandleA(module.c_str());
+			if (!mod) {
+				return out;
+			}
+			auto* const base = reinterpret_cast<std::uint8_t*>(mod);
+			const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+			const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+			const auto* sec = IMAGE_FIRST_SECTION(nt);
+			for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
+				if (!(sec[i].Characteristics & IMAGE_SCN_MEM_WRITE)) {
+					continue;
+				}
+				std::uint8_t*       p = base + sec[i].VirtualAddress;
+				std::uint8_t* const end = p + (sec[i].Misc.VirtualSize & ~7u);
+				while (p < end) {
+					MEMORY_BASIC_INFORMATION mbi{};
+					if (!VirtualQuery(p, &mbi, sizeof(mbi))) {
+						break;
+					}
+					std::uint8_t* const stop = (std::min)(end, static_cast<std::uint8_t*>(mbi.BaseAddress) + mbi.RegionSize);
+					if (mbi.State == MEM_COMMIT && writable(mbi.Protect) && !(mbi.Protect & PAGE_GUARD)) {
+						for (auto* q = reinterpret_cast<std::uint64_t*>(p); reinterpret_cast<std::uint8_t*>(q + 1) <= stop; ++q) {
+							if (*q == value) {
+								out.push_back(q);
+							}
+						}
+					}
+					p = stop;
+				}
+			}
+			return out;
+		}
+
+		// What the hook-site table says about a 5-byte write: confirm it, refuse it, or turn it into a move.
+		void site_check(const std::string& module, std::uintptr_t addr, std::size_t size, Kind& k, Pending& pd)
+		{
+			if (!g_sites || !g_guard || size != 5 || pd.n < 5 || pd.note.rfind("allowed by compat", 0) == 0) {
+				return;
+			}
+			const auto mt = g_modTarget.find(module);
+			if (mt == g_modTarget.end() || !mt->second.target ||
+				std::memcmp(mt->second.target->version.v, sitemap::old_version(), sizeof(mt->second.target->version.v)) != 0) {
+				return;
+			}
+			const std::uint64_t rva = addr - exe_base();
+			if (!exe_rva_exec(rva)) {
+				return;
+			}
+			const Span           s = span_of(*mt->second.target, rva);
+			const sitemap::Query q = sitemap::query(g_siteIndex, rva, s.found ? rva - s.delta : ~0ull);
+			char                 buf[512];
+			switch (q.where) {
+			case sitemap::Where::none:
+				return;
+			case sitemap::Where::ambiguous:
+				k = Kind::block;
+				pd.note = "this address is a listed call of two different functions of the plugin's runtime (hook-site map): "
+						  "which one the plugin means cannot be told";
+				return;
+			case sitemap::Where::same:
+				if (q.inside && (pd.before[0] == 0xE8 || pd.before[0] == 0xE9)) {
+					std::snprintf(buf, sizeof(buf),
+						"in-function +0x%X: the same call/jmp as in the plugin's runtime, at the same offset (hook-site map; the function "
+						"changed elsewhere)",
+						q.oldOffset);
+					pd.note = buf;
+					k = Kind::ok;
+				}
+				return;
+			case sitemap::Where::moved:
+				if (!q.inside && k != Kind::block) {
+					k = Kind::block;
+					pd.note = "this address is a call that moved in the function before it (hook-site map) and also a hook site of "
+							  "the code that is here now: which one the plugin means cannot be told";
+					return;
+				}
+				pd.move = true;
+				pd.newAddr = exe_base() + q.start + q.newOffset;
+				pd.siteId = q.f->id;
+				pd.siteOld = q.oldOffset;
+				pd.siteNew = q.newOffset;
+				std::snprintf(buf, sizeof(buf),
+					"in the plugin's runtime this is the call/jmp at ID %u+0x%X; in this game that call is at +0x%X (hook-site map)",
+					q.f->id, q.oldOffset, q.newOffset);
+				pd.note = buf;
+				k = Kind::ok;
+				return;
+			}
+		}
+
+		// The plugin has written at the old place. Put the game's bytes back and queue the hook for the new place.
+		// False: nothing was written yet.
+		bool move_written(const Pending& pd, const std::uint8_t* after)
+		{
+			const sitemap::Written w = sitemap::classify(pd.before, after);
+			if (w == sitemap::Written::nothing) {
+				return false;
+			}
+			const bool back = poke(pd.addr, pd.before, 5);
+			if (w == sitemap::Written::other || !back) {
+				++g_counts[pd.module].blocked;
+				line("[patch] %s: BLOCKED 5-byte write at %s (%s -> %s): %s. Only a call/jmp hook or a NOP fill can be moved there. %s; "
+					 "the plugin feature behind this patch will not work.",
+					pd.module.c_str(), pd.where.c_str(), hex(pd.before, 5).c_str(), hex(after, 5).c_str(), pd.note.c_str(),
+					back ? "The game's bytes were put back" : "The game's bytes could NOT be put back");
+				return true;
+			}
+			Move m;
+			m.module = pd.module;
+			m.where = pd.where;
+			m.oldAddr = pd.addr;
+			m.newAddr = pd.newAddr;
+			m.id = pd.siteId;
+			m.oldOff = pd.siteOld;
+			m.newOff = pd.siteNew;
+			std::memcpy(m.wrote, after, 5);
+			m.kind = w;
+			m.saved = sitemap::rel32_target(pd.addr, pd.before);
+			m.known = pd.known;
+			g_moves.push_back(std::move(m));
+			line("[patch] %s: 5 bytes at %s: %s -> %s, undone: %s. The hook is written there when the plugin's handler returns.",
+				pd.module.c_str(), pd.where.c_str(), hex(pd.before, 5).c_str(), hex(after, 5).c_str(), pd.note.c_str());
+			return true;
+		}
+
+		void settle_moves()
+		{
+			// Writes at a moved site whose protection was never restored: the plugin has returned, so they are complete.
+			for (auto it = g_pending.begin(); it != g_pending.end();) {
+				std::uint8_t now[5]{};
+				if (it->move) {
+					std::memcpy(now, reinterpret_cast<const void*>(it->addr), 5);
+				}
+				it = it->move && move_written(*it, now) ? g_pending.erase(it) : it + 1;
+			}
+			const std::uintptr_t eb = exe_base();
+			std::vector<Move>    moves;
+			moves.swap(g_moves);
+			for (const Move& m : moves) {
+				auto&        c = g_counts[m.module];
+				std::uint8_t cur[5], out[5];
+				char         at[96];
+				std::memcpy(cur, reinterpret_cast<const void*>(m.newAddr), 5);
+				std::snprintf(at, sizeof(at), "SkyrimSE.exe+0x%llX (ID %llu+0x%llX)", static_cast<unsigned long long>(m.newAddr - eb),
+					static_cast<unsigned long long>(m.id), static_cast<unsigned long long>(m.newOff));
+				if (cur[0] != 0xE8 && cur[0] != 0xE9) {
+					++c.blocked;
+					line("[patch] %s: moved hook NOT written at %s: the game's call is not there any more (%s; another patch replaced it). "
+						 "The plugin feature behind this hook will not work.",
+						m.module.c_str(), at, hex(cur, 5).c_str());
+					continue;
+				}
+				if (m.kind == sitemap::Written::nops) {
+					const bool ok = poke(m.newAddr, m.wrote, 5);
+					++(ok ? c.moved : c.blocked);
+					line("[patch] %s: NOP fill %s at %s: %s -> %s (the plugin wrote it at +0x%llX, where that call was in its runtime).",
+						m.module.c_str(), ok ? "MOVED, written" : "NOT written (the page could not be made writable)", at, hex(cur, 5).c_str(),
+						hex(m.wrote, 5).c_str(), static_cast<unsigned long long>(m.oldOff));
+					continue;
+				}
+				const std::uint64_t real = sitemap::rel32_target(m.newAddr, cur);    // where the game's call goes
+				const std::uint64_t stub = sitemap::rel32_target(m.oldAddr, m.wrote);  // where the plugin's hook goes
+				if (!sitemap::rel32_encode(m.wrote[0], m.newAddr, stub, out)) {
+					++c.blocked;
+					line("[patch] %s: moved hook NOT written at %s: the plugin's code is out of reach from there.", m.module.c_str(), at);
+					continue;
+				}
+				unsigned fixed = 0;
+				for (std::uint64_t* slot : find_saved(m.module, m.saved)) {
+					if (std::find(m.known.begin(), m.known.end(), slot) == m.known.end()) {
+						*slot = real;
+						++fixed;
+					}
+				}
+				const bool code = executable(m.saved);
+				if (!fixed && code) {
+					++c.blocked;
+					line("[patch] %s: moved hook NOT written at %s: the plugin read 0x%llX at the old place as the function this call goes "
+						 "to, that address is other code, and where the plugin keeps it was not found in its data. A hook that calls it "
+						 "would run the wrong function. The plugin feature behind this hook will not work.",
+						m.module.c_str(), at, static_cast<unsigned long long>(m.saved));
+					continue;
+				}
+				const bool redirect = !code && add_redirect(m.saved, real);
+				if (!poke(m.newAddr, out, 5)) {
+					++c.blocked;
+					line("[patch] %s: moved hook NOT written at %s: the page could not be made writable.", m.module.c_str(), at);
+					continue;
+				}
+				++c.moved;
+				line("[patch] %s: hook MOVED, written at %s: %s -> %s (the plugin wrote it at +0x%llX, where that call was in its runtime). "
+					 "The function the call goes to is SkyrimSE.exe+0x%llX; the plugin had read 0x%llX at the old place: corrected in %u "
+					 "place(s) of its data%s.",
+					m.module.c_str(), at, hex(cur, 5).c_str(), hex(out, 5).c_str(), static_cast<unsigned long long>(m.oldOff),
+					static_cast<unsigned long long>(real - eb), static_cast<unsigned long long>(m.saved), fixed,
+					redirect ? "; a call to the old value is sent on to the right function" :
+					(code ? "" : "; no redirect could be set up for the old value"));
+			}
+		}
 	}
 
 	void patch_audit_init(const std::vector<IdEntry>& current, bool guard)
@@ -353,6 +643,40 @@ namespace bridge
 		g_ready = !g_current.empty();
 		ReleaseSRWLockExclusive(&g_lock);
 		logf("patch audit: %zu IDs in the game's library; patch_guard=%d", g_current.size(), guard ? 1 : 0);
+	}
+
+	void patch_audit_sites(const Version& game, bool enabled)
+	{
+		const std::uint16_t* const o = sitemap::old_version();
+		const std::uint16_t* const n = sitemap::new_version();
+		const bool                 forGame = std::memcmp(game.v, n, sizeof(game.v)) == 0;
+		AcquireSRWLockExclusive(&g_lock);
+		g_siteIndex.clear();
+		if (enabled && g_ready && forGame) {
+			for (const auto& f : sitemap::functions()) {
+				const auto it = std::lower_bound(g_current.begin(), g_current.end(), f.id, [](const IdEntry& e, std::uint64_t v) { return e.id < v; });
+				if (it != g_current.end() && it->id == f.id) {
+					g_siteIndex.push_back({ it->offset, &f });
+				}
+			}
+			std::sort(g_siteIndex.begin(), g_siteIndex.end(), [](const sitemap::Placed& a, const sitemap::Placed& b) { return a.start < b.start; });
+		}
+		g_sites = !g_siteIndex.empty();
+		const std::size_t placed = g_siteIndex.size();
+		ReleaseSRWLockExclusive(&g_lock);
+		logf("hook-site map: %s (move_hooks=%d; table %u.%u.%u -> %u.%u.%u: %zu sites in %zu changed functions, %zu of them moved; %zu functions placed)",
+			placed ? "on" : (!forGame ? "off: the table is not for this game version" : "off"), enabled ? 1 : 0, o[0], o[1], o[2], n[0], n[1], n[2],
+			sitemap::site_count(), sitemap::functions().size(), sitemap::moved_count(), placed);
+	}
+
+	void patch_audit_settle()
+	{
+		if (!g_ready || !g_sites) {
+			return;
+		}
+		AcquireSRWLockExclusive(&g_lock);
+		settle_moves();
+		ReleaseSRWLockExclusive(&g_lock);
 	}
 
 	void patch_audit_target(const std::string& module, const Version& target, const std::vector<IdEntry>& plugin, int direction)
@@ -400,7 +724,8 @@ namespace bridge
 			pd.module = module;
 			pd.n = std::min<std::size_t>({ size, sizeof(pd.before), static_cast<std::size_t>(exe_size() - (addr - eb)) });
 			std::memcpy(pd.before, p, pd.n);
-			const Kind k = judge(module, addr, size, pd.before, pd.n, pd.where, pd.note);
+			Kind k = judge(module, addr, size, pd.before, pd.n, pd.where, pd.note);
+			site_check(module, addr, size, k, pd);
 			auto&      c = g_counts[module];
 			if (k == Kind::block && g_guard) {
 				++c.blocked;
@@ -412,7 +737,11 @@ namespace bridge
 					trace::Fields().s("verdict", "blocked").u("size", size).s("where", pd.where).s("note", pd.note)));
 			} else {
 				pd.note = (k == Kind::block ? "UNSAFE (patch_guard=0, allowed): " : (k == Kind::warn ? "WARNING: " : "")) + pd.note;
-				(k == Kind::ok ? c.ok : c.warned)++;
+				if (pd.move) {
+					pd.known = find_saved(module, sitemap::rel32_target(addr, pd.before));
+				} else {
+					(k == Kind::ok ? c.ok : c.warned)++;
+				}
 				g_pending.push_back(std::move(pd));
 			}
 		} else {
@@ -422,6 +751,11 @@ namespace bridge
 				}
 				std::uint8_t after[16]{};
 				std::memcpy(after, p, it->n);
+				if (it->move) {
+					move_written(*it, after);  // nothing written: nothing to move, and the place is closed again
+					g_pending.erase(it);
+					break;
+				}
 				line("[patch] %s: %zu bytes at %s: %s -> %s. %s", it->module.c_str(), it->size, it->where.c_str(), hex(it->before, it->n).c_str(),
 					hex(after, it->n).c_str(), it->note.c_str());
 				SKB_TRACE_DO(if (trace::want_patches()) trace::emit("patch", it->module,
@@ -464,19 +798,24 @@ namespace bridge
 			return;
 		}
 		AcquireSRWLockExclusive(&g_lock);
+		settle_moves();
 		for (const auto& pd : g_pending) {
+			if (pd.move) {
+				continue;  // made writable, nothing written yet
+			}
 			std::uint8_t now[16]{};
 			std::memcpy(now, reinterpret_cast<const void*>(pd.addr), pd.n);
 			++g_counts[pd.module].notRestored;
 			line("[patch] %s: %zu bytes at %s made writable and not restored (yet): %s -> %s. %s", pd.module.c_str(), pd.size, pd.where.c_str(),
 				hex(pd.before, pd.n).c_str(), hex(now, pd.n).c_str(), pd.note.c_str());
 		}
-		g_pending.clear();
+		g_pending.erase(std::remove_if(g_pending.begin(), g_pending.end(), [](const Pending& pd) { return !pd.move; }), g_pending.end());
 		for (const auto& [m, c] : g_counts) {
 			if (!only.empty() && m != only) {
 				continue;
 			}
-			logf("[patch] summary %s (%s): %u ok, %u warned, %u blocked, %u left writable", m.c_str(), when, c.ok, c.warned, c.blocked, c.notRestored);
+			logf("[patch] summary %s (%s): %u ok, %u warned, %u blocked, %u left writable, %u moved", m.c_str(), when, c.ok, c.warned, c.blocked,
+				c.notRestored, c.moved);
 		}
 		ReleaseSRWLockExclusive(&g_lock);
 	}
