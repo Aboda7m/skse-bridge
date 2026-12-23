@@ -99,6 +99,12 @@ own code.
   sub-space in it, so several hosted plugins can save. Co-save data a hosted plugin wrote with 0.4.0 or
   earlier (or with `cosave_multiplex=0`) was stored under that plugin's own ID and is not read by the new
   layout; expect that plugin to start fresh once.
+- **Moving a co-save plugin into or out of `Legacy\`.** Into: when a hosted plugin has no data in the bridge's
+  slot, the bridge reads the save's `.skse` itself and hands the plugin the data it saved before it was hosted, once
+  (`[cosave] import:` in the log); the next save keeps it in the bridge's slot. Needs `messaging_fanout=1`
+  (default). Out of `Legacy\` (back to native, a native 1.7 build of the same mod) or uninstalling the bridge: the
+  plugin does not see the data it saved while hosted, and SKSE drops it at the next save. Make that move on a new
+  game, or keep a save from before it.
 - **Supported lineage.** Translation works for plugins whose Address Library loader the bridge can answer
   (legacy CommonLibSSE-NG). Others (commonlib-shared/libxse, Ryan's CommonLibSSE) are loaded natively: they find
   their own library for the running game, and their compiled-in structure layouts must match it.

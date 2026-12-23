@@ -27,10 +27,20 @@
 // back unchanged, so removing a plugin for one session does not erase its data. With cosave_multiplex=0 the
 // proxy forwards unchanged and warns when more than one hosted plugin claims the co-save.
 //
+// Moving a plugin from native into Legacy\ (co-save import): its earlier data sits in the save's .skse under its own
+// unique ID, which SKSE does not hand to the bridge and drops at the next save. When a hosted plugin got nothing from
+// the bridge's block on a load, the bridge reads the .skse file itself (src/cosavefile.h; path as SKSE builds it,
+// Serialization.cpp MakeSavePath) and gives the plugin its own block once; the next save stores it in the bridge's
+// block. Runs at kPostLoadGame, before the message reaches hosted plugins: SKSE has closed the .skse by then, and calls
+// the bridge's load callback only when the save has a bridge block, which a save from before the move does not. SKSE's
+// form-ID map for the save stays valid until the next revert, so ResolveFormId works for the plugin. Needs messaging
+// fan-out (the bridge listens to SKSE's kPreLoadGame for the save name).
+//
 // Layouts: CommonLibSSE-NG 539d4ce include/SKSE/Impl/Stubs.h (SKSEMessagingInterface,
 // SKSESerializationInterface), include/SKSE/Interfaces.h:261-267 (Message), interface IDs
 // Interfaces.h:42-52 (kSerialization = 3, kMessaging = 5). [Verified]
 #include "common.h"
+#include "cosavefile.h"
 #include "trace.h"
 
 #include <deque>
@@ -190,12 +200,21 @@ namespace bridge
 			return n;
 		}
 
+		void cosave_pre_load(const char* name, std::uint32_t len);
+		void cosave_post_load(bool loaded);
+
 		void fanout(Message* msg)
 		{
 			if (!msg) {
 				return;
 			}
 			const std::string from = lower(msg->sender);
+			if (from == "skse" && msg->type == 2) {  // kPreLoadGame: data = save name (SKSE 2.3.1 Hooks_SaveLoad.cpp:49)
+				cosave_pre_load(static_cast<const char*>(msg->data), msg->dataLen);
+			}
+			if (from == "skse" && msg->type == 3) {  // kPostLoadGame: data = load result; import before hosted plugins see it
+				cosave_post_load(msg->data != nullptr);
+			}
 			// Copy first: a callback may register further listeners while we iterate.
 			std::vector<std::pair<Callback, std::size_t>> targets;
 			AcquireSRWLockShared(&g_lock);
@@ -404,6 +423,8 @@ namespace bridge
 		std::vector<const Rec*>   g_loadList;
 		std::size_t               g_loadIdx = 0, g_readPos = 0;
 		bool                      g_loadHas = false;
+		std::string               g_saveName;        // from kPreLoadGame, for the co-save import
+		std::vector<std::uint32_t> g_served;         // unique IDs that got records from the bridge's block this load
 
 		using WriteRecordFn = bool (*)(std::uint32_t, std::uint32_t, const void*, std::uint32_t);
 		using GetNextFn = bool (*)(std::uint32_t*, std::uint32_t*, std::uint32_t*);
@@ -526,6 +547,100 @@ namespace bridge
 			}
 		}
 
+		// Calls slot i's load callback with exactly these records (read through mux_next / mux_read).
+		void deliver(std::size_t i, const std::vector<const Rec*>& list, const char* phase)
+		{
+			auto& sl = g_slots[i];
+			g_loadList = list;
+			g_loadIdx = 0;
+			g_readPos = 0;
+			g_loadHas = true;
+			g_cur = static_cast<int>(i);
+			sl.load(&g_proxySer);
+			g_cur = -1;
+			g_loadHas = false;
+			logf("[cosave] %s: %s %s got %zu record(s), read %zu", phase, sl.plugin.c_str(), fourcc(sl.uid).c_str(), g_loadList.size(), g_loadIdx);
+			SKB_TRACE_DO(trace::emit("cosave", sl.plugin, trace::Fields().s("phase", phase).s("uid", fourcc(sl.uid)).u("records", g_loadList.size()).u("read", g_loadIdx)));
+			g_loadList.clear();
+		}
+
+		// <My Games folder>\<sLocalSavePath or Saves\>\<name>.skse, as SKSE's MakeSavePath builds it. sLocalSavePath is read
+		// from SkyrimCustom.ini, then Skyrim.ini, in the My Games folder [Assumption: the game takes it from those files;
+		// SKSE asks the game's setting collection]. Empty when the folder cannot be found.
+		std::wstring cosave_path(const std::string& name)
+		{
+			std::wstring dir = log_dir();  // <Documents>\My Games\<game folder>\SKSE\  (util.cpp)
+			const std::wstring tail = L"\\SKSE\\";
+			if (dir.size() <= tail.size() || dir.compare(dir.size() - tail.size(), tail.size(), tail) != 0) {
+				return {};
+			}
+			dir.resize(dir.size() - tail.size() + 1);
+			wchar_t sub[MAX_PATH] = L"";
+			for (const wchar_t* ini : { L"SkyrimCustom.ini", L"Skyrim.ini" }) {
+				if (GetPrivateProfileStringW(L"General", L"sLocalSavePath", L"", sub, MAX_PATH, (dir + ini).c_str()) && sub[0]) {
+					break;
+				}
+			}
+			// SKSE opens the file with the narrow (ANSI code page) API, so the name is converted from CP_ACP, not UTF-8.
+			std::wstring wname(name.size(), L'\0');
+			const int    n = name.empty() ? 0 : MultiByteToWideChar(CP_ACP, 0, name.data(), static_cast<int>(name.size()), wname.data(), static_cast<int>(wname.size()));
+			wname.resize(static_cast<std::size_t>(n > 0 ? n : 0));
+			return dir + (sub[0] ? sub : L"Saves\\") + L"\\" + wname + L".skse";
+		}
+
+		// Hands each hosted plugin that got nothing from the bridge's block its own block of the save's .skse, once.
+		void cosave_import()
+		{
+			std::vector<std::size_t> want;
+			for (std::size_t i = 0; i < g_slots.size(); ++i) {
+				const auto& sl = g_slots[i];
+				if (sl.load && sl.uid && sl.uid != kMuxUid && std::find(g_served.begin(), g_served.end(), sl.uid) == g_served.end()) {
+					want.push_back(i);
+				}
+			}
+			if (want.empty() || g_saveName.empty()) {
+				return;
+			}
+			const std::wstring path = cosave_path(g_saveName);
+			std::vector<std::uint8_t> bytes;
+			std::string               err;
+			if (path.empty() || !read_file(path, bytes, err)) {
+				logf("[cosave] import: no co-save file read for save \"%s\" (%s); nothing imported", g_saveName.c_str(),
+					path.empty() ? "save folder not found" : narrow(path).c_str());
+				return;
+			}
+			cosave::File f;
+			if (!cosave::parse(bytes.data(), bytes.size(), f, err)) {
+				logf("[cosave] import: %s is not readable (%s); nothing imported", narrow(path).c_str(), err.c_str());
+				return;
+			}
+			if (!err.empty()) {
+				logf("[cosave] import: %s: %s; only the blocks before that are used", narrow(path).c_str(), err.c_str());
+			}
+			for (const auto i : want) {
+				const auto*           b = cosave::find(f, g_slots[i].uid);
+				if (!b || b->chunks.empty()) {
+					continue;
+				}
+				std::vector<Rec> recs;
+				for (const auto& c : b->chunks) {
+					Rec r{ b->uid, c.version, std::vector<std::uint8_t>(4 + c.data.size()) };
+					std::memcpy(r.data.data(), &c.type, 4);
+					std::copy(c.data.begin(), c.data.end(), r.data.begin() + 4);
+					recs.push_back(std::move(r));
+				}
+				std::vector<const Rec*> list;
+				for (const auto& r : recs) {
+					list.push_back(&r);
+				}
+				logf("[cosave] import: %s %s has no data in the bridge's block but %zu record(s) under its own ID in %s (saved while it "
+					 "was not hosted); handing them over once. The next save keeps them in the bridge's block; SKSE drops the old block.",
+					g_slots[i].plugin.c_str(), fourcc(b->uid).c_str(), recs.size(), narrow(path).c_str());
+				deliver(i, list, "import");
+				g_served.push_back(b->uid);
+			}
+		}
+
 		void mux_load_cb(SerializationIface*)
 		{
 			std::vector<Rec> recs;
@@ -553,26 +668,18 @@ namespace bridge
 				if (!sl.load || !sl.uid) {
 					continue;
 				}
-				g_loadList.clear();
+				std::vector<const Rec*> mine;
 				for (const auto& r : recs) {
 					if (r.uid == sl.uid) {
-						g_loadList.push_back(&r);
+						mine.push_back(&r);
 					}
 				}
-				if (g_loadList.empty()) {
+				if (mine.empty()) {
 					continue;  // SKSE calls a load callback only when the plugin has data in the co-save
 				}
-				g_loadIdx = 0;
-				g_readPos = 0;
-				g_loadHas = true;
-				g_cur = static_cast<int>(i);
-				sl.load(&g_proxySer);
-				g_cur = -1;
-				g_loadHas = false;
-				logf("[cosave] load: %s %s got %zu record(s), read %zu", sl.plugin.c_str(), fourcc(sl.uid).c_str(), g_loadList.size(), g_loadIdx);
-				SKB_TRACE_DO(trace::emit("cosave", sl.plugin, trace::Fields().s("phase", "load").s("uid", fourcc(sl.uid)).u("records", g_loadList.size()).u("read", g_loadIdx)));
+				deliver(i, mine, "load");
+				g_served.push_back(sl.uid);
 			}
-			g_loadList.clear();
 			if (!g_orphans.empty()) {
 				logf("[cosave] load: %zu record(s) belong to hosted plugins not loaded this session; kept for the next save", g_orphans.size());
 				SKB_TRACE_DO(trace::emit("cosave", {}, trace::Fields().s("phase", "load_orphans").u("records", g_orphans.size())));
@@ -614,7 +721,40 @@ namespace bridge
 			g_realSer->SetFormDeleteCallback(g_hostHandle, reinterpret_cast<void*>(&mux_delete_cb));
 			logf("[cosave] bridge registered co-save %s; hosted plugins get one sub-space each, keyed by their own unique ID",
 				fourcc(kMuxUid).c_str());
+			// The import needs the save name (kPreLoadGame). With fan-out the bridge owns the "SKSE" registration of its handle,
+			// so registering it here changes nothing for hosted listeners (SKSE keeps one per handle and sender).
+			if (g_fanout && g_realMsg) {
+				AcquireSRWLockExclusive(&g_lock);
+				const bool need = std::find(g_registered.begin(), g_registered.end(), std::string("skse")) == g_registered.end();
+				if (need) {
+					g_registered.push_back("skse");
+				}
+				ReleaseSRWLockExclusive(&g_lock);
+				if (need && !g_realMsg->RegisterListener(g_hostHandle, "SKSE", reinterpret_cast<void*>(&fanout))) {
+					AcquireSRWLockExclusive(&g_lock);
+					g_registered.erase(std::find(g_registered.begin(), g_registered.end(), std::string("skse")));
+					ReleaseSRWLockExclusive(&g_lock);
+					logf("[cosave] SKSE refused the bridge's message listener: co-save import is off this session");
+				}
+			} else {
+				logf("[cosave] messaging fan-out is off: co-save import (data saved before a plugin was hosted) is off this session");
+			}
 			SKB_TRACE_DO(trace::emit("cosave", {}, trace::Fields().s("phase", "register").s("uid", fourcc(kMuxUid))));
+		}
+
+		void cosave_pre_load(const char* name, std::uint32_t len)
+		{
+			g_saveName = name ? std::string(name, strnlen(name, len)) : std::string();
+			g_served.clear();
+		}
+
+		void cosave_post_load(bool loaded)
+		{
+			if (g_mux && g_muxRegistered && loaded) {
+				cosave_import();
+			}
+			g_served.clear();
+			g_saveName.clear();
 		}
 
 		Slot& slot_for(const std::string& plugin)

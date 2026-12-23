@@ -95,6 +95,10 @@ Done (Wine, synthetic): see DESIGN Stage 8 "Harness". In game, with Improved Cam
    41996+0x2F4, TogglePOVHandler slot 4); HorseLookingDownFix1 now `WARNING ... short jump ... is there`.
 2. Co-save: host two plugins that use the co-save. Save, quit to desktop, reload. Log: `[cosave] save: <plugin>
    wrote N record(s)` and `[cosave] load: <plugin> got N record(s), read N` for each. Check the plugins' own data.
+   Co-save import: load a native co-save plugin (one that saves data, e.g. a counter or stored items) from
+   `Data\SKSE\Plugins`, save, quit. Move it to `Legacy\`, load that save. Log: `[cosave] import: <plugin> ... N
+   record(s)` then `[cosave] import: <plugin> got N record(s), read N`; the plugin's data is back. Save, reload:
+   now `[cosave] load: <plugin> got N record(s)` and no import line.
 3. Remove one of them, load and save, put it back, load: its data must come back (`kept ... record(s)` lines).
 4. Presented path: a plugin with an ini next to `Data\SKSE\Plugins\`: its settings take effect; the log line
    `module path presented to the plugin` names that path.
