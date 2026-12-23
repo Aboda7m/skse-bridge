@@ -68,7 +68,8 @@ target('SKSE-Bridge')
 target('SKSE-Bridge-Mover')
     set_kind('binary')
     set_arch('x64')
-    add_files('tools/mover/mover.cpp', 'tools/mover/mo2.cpp', 'tools/mover/vfs.cpp', 'tools/mover/ui.cpp', 'tools/mover/mover.rc')
+    add_files('tools/mover/mover.cpp', 'tools/mover/mo2.cpp', 'tools/mover/vfs.cpp', 'tools/mover/ui.cpp', 'tools/mover/controls.cpp',
+        'tools/mover/list.cpp', 'tools/mover/mover.rc')
     add_files('src/pe.cpp', 'src/util.cpp', 'src/idscan.cpp', 'src/insnlen.cpp', 'src/placement.cpp', 'src/loadrules.cpp', 'src/alprobe.cpp', 'src/evidence.cpp')
     add_defines('UNICODE', '_UNICODE')
     on_load(function(target)
@@ -77,7 +78,7 @@ target('SKSE-Bridge-Mover')
             target:add('defines', 'SKB_VERSION_' .. key .. '=' .. (tonumber(v[i]) or 0))
         end
     end)
-    add_syslinks('kernel32', 'user32', 'gdi32', 'comctl32', 'shell32', 'ole32', 'uuid', 'advapi32', 'version', 'bcrypt', 'uxtheme')
+    add_syslinks('kernel32', 'user32', 'gdi32', 'gdiplus', 'comctl32', 'shell32', 'ole32', 'uuid', 'advapi32', 'version', 'bcrypt', 'uxtheme')
     add_cxxflags('cl::/EHsc', 'cl::/permissive-', 'cl::/Zc:preprocessor')
     -- GUI app; the manifest comes from mover.rc (visual styles, DPI awareness), so the linker must not add its own
     add_ldflags('/SUBSYSTEM:WINDOWS', '/MANIFEST:NO', { force = true })

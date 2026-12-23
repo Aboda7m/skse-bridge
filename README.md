@@ -113,6 +113,14 @@ own code.
 
 ## What's new in 0.8.9 (experimental)
 
+- **New Mover interface, dark by default.** The Mover opens in a dark theme whatever Windows is set to; **Settings**
+  (top right) switches to the light theme, and the choice is kept (`%LOCALAPPDATA%\SKSE-Bridge-Mover\settings.ini`).
+  Every control is drawn by the Mover itself, so both themes look the same on Windows 10 and 11: the plugin list
+  (two-line rows: the columns, then why the plugin is where it is), dropdowns, menus, confirmation dialogs and scroll
+  bars. The list no longer scrolls sideways; on a narrow window the least important columns drop out. The activity
+  log moved to the bottom with **Copy log** / **Hide log** in the status strip. Windows' high-contrast mode still
+  takes over when it is on. Not themed: the folder picker, tooltips and the right-click menu of the two text boxes
+  (Windows draws those).
 - **Advice from what the game did, not from how a DLL looks.** A move between `Data\SKSE\Plugins` and `Legacy\` is
   suggested only on certain grounds: SKSE's own rule refuses the plugin for this game; or the plugin stopped the game
   with an Address Library error when SKSE loaded it (the error is quoted); or a plugin in Legacy declares this game

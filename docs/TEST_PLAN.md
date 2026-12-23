@@ -137,3 +137,20 @@ Same SKSE-Bridge.dll on each game version you have (1.6.640, 1.6.1170, 1.7.x):
 5. A plugin that shows a message box that is not an Address Library error (missing requirement): recorded, shown as a
    note, no move suggested.
 
+## Mover interface (dark / light)
+
+Checked on a cross-build under Wine (layout, both themes, 100 % and 150 % scaling, smallest window, dialogs, menus,
+keyboard). To check on Windows with the MSVC build:
+
+1. First start: dark window and dark title bar, whatever the Windows app mode is. Settings > Light theme switches at
+   once; restart keeps it. Windows 10: the title bar is the system's dark or light one; Windows 11: it has the window's
+   own colour.
+2. Scan a real MO2 instance: group titles, pills, tick boxes; click a column title to sort; wheel and drag the scroll
+   thumb; Up / Down / PgUp / PgDn / Home / End move the selection, Space ticks, the menu key opens the row menu.
+3. Dropdowns (game version, detected, show): open with the mouse and with Space or F4, pick with arrows and Enter,
+   close with Esc or a click outside.
+4. Apply and Undo dialogs: Enter presses the highlighted button, Esc cancels, Tab moves, "Show the file list" opens.
+5. Drag the window to a monitor with another scaling: text and shapes rescale, nothing overlaps.
+6. Windows high-contrast mode on: system colours everywhere, everything readable.
+7. Narrator / screen readers: the plugin list is a custom control and is not announced row by row (known gap).
+

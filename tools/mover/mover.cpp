@@ -15,7 +15,6 @@
 #include <shellapi.h>
 #include <shobjidl.h>
 #include <tlhelp32.h>
-#include <uxtheme.h>
 
 #include <algorithm>
 
@@ -57,7 +56,6 @@ namespace
 		IDC_UNDO,
 		IDC_APPLY,
 		IDC_LOG,
-		IDC_STATUS,
 		IDC_LBL_MGR,
 		IDC_LBL_DET,
 		IDC_LBL_GAME,
@@ -73,8 +71,9 @@ namespace
 		IDC_DET_TEXT,
 		IDC_SELINFO,
 		IDC_UNDOINFO,
-		IDC_LOG_LBL,
 		IDC_LOG_TOGGLE,
+		IDC_SETTINGS,
+		IDC_COPYLOG,
 		IDM_OPEN_FOLDER = 400,
 		IDM_COPY_PATH,
 		IDM_TOGGLE_TICK,
@@ -442,11 +441,19 @@ namespace
 		// look and layout
 		ui::Theme theme;
 		ui::Fonts fonts;
-		HBRUSH    brWindow{}, brBand{}, brBadge{};
+		ui::Mode  themeMode{ ui::Mode::dark };  // dark unless the user picked light in Settings (settings.ini)
+		std::wstring settingsFile;
+		HBRUSH    brWindow{}, brSurface{}, brInput{};
 		HWND      tip{};
-		int       bandBottom{ 0 };  // where the light setup band ends
-		RECT      detailsCard{};    // border around the details pane
-		RECT      actionBar{};      // separator above Apply / Undo
+		std::vector<RECT> cards;    // rounded panels painted behind the controls
+		std::vector<std::pair<int, RECT>> inputs;  // frames of the single-line text boxes, by control id
+		RECT      segments{};       // track behind the mod-manager choice
+		RECT      detailsCard{};
+		bool      detailsHasRow{ false };
+		RECT      actionBar{};
+		RECT      statusBar{};      // strip at the bottom: statusLeft | statusRight | log buttons
+		int       statusTextRight{ 0 };
+		std::wstring statusLeft, statusRight;
 		struct
 		{
 			bool         on{ false };
@@ -468,16 +475,15 @@ namespace
 
 	void log(const std::wstring& line)
 	{
-		const HWND e = C(IDC_LOG);
-		const int  n = GetWindowTextLengthW(e);
-		SendMessageW(e, EM_SETSEL, n, n);
-		const std::wstring l = line + L"\r\n";
-		SendMessageW(e, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(l.c_str()));
+		SendMessageW(C(IDC_LOG), ui::kTextAppend, 0, reinterpret_cast<LPARAM>(line.c_str()));
 	}
 	void status(const std::wstring& s)
 	{
-		SendMessageW(C(IDC_STATUS), SB_SETTEXTW, 0, reinterpret_cast<LPARAM>(s.c_str()));
-		UpdateWindow(C(IDC_STATUS));
+		g.statusLeft = s;
+		if (g.wnd) {
+			InvalidateRect(g.wnd, &g.statusBar, TRUE);
+			UpdateWindow(g.wnd);
+		}
 	}
 
 	const wchar_t* const kAppTitle = L"SKSE-Bridge Mover";
@@ -1134,9 +1140,15 @@ namespace
 		return s;
 	}
 
+	void layout();
+
 	void update_details()
 	{
 		const bool has = g.selRow >= 0 && static_cast<std::size_t>(g.selRow) < g.rows.size();
+		if (has != g.detailsHasRow) {
+			g.detailsHasRow = has;
+			layout();
+		}
 		if (!has) {
 			SetWindowTextW(C(IDC_DET_TITLE), L"Details");
 			ShowWindow(C(IDC_DET_BADGE), SW_HIDE);
@@ -1288,7 +1300,8 @@ namespace
 		const std::wstring right = L"Skyrim " + (game ? widen(pl::ver_short(game)) : std::wstring(L"(not picked)")) + L"   •   SKSE " +
 		                           (g.skse ? widen(pl::ver_short(g.skse)) : std::wstring(L"not found")) + L"   •   legacy_runtime " +
 		                           widen(pl::ver_short(g.legacyRuntime));
-		SendMessageW(C(IDC_STATUS), SB_SETTEXTW, 1, reinterpret_cast<LPARAM>(right.c_str()));
+		g.statusRight = right;
+		InvalidateRect(g.wnd, &g.statusBar, TRUE);
 	}
 
 	int compare_rows(const Row& a, const Row& b, int col)
@@ -1309,11 +1322,7 @@ namespace
 
 	void fill_list()
 	{
-		const HWND lv = C(IDC_LIST);
 		g.filling = true;
-		SendMessageW(lv, WM_SETREDRAW, FALSE, 0);
-		ListView_DeleteAllItems(lv);
-		ListView_RemoveAllGroups(lv);
 		std::vector<std::size_t> order;
 		std::size_t              counts[static_cast<int>(Cat::count)]{};
 		for (std::size_t i = 0; i < g.rows.size(); ++i) {
@@ -1328,50 +1337,46 @@ namespace
 				return g.sortAsc ? c < 0 : c > 0;
 			});
 		}
+		ui::ListData d;
 		for (int k = 0; k < static_cast<int>(Cat::count); ++k) {
-			if (!counts[k]) {
-				continue;
+			if (counts[k]) {
+				d.groups.push_back({ k + 1, std::wstring(cat_info(static_cast<Cat>(k)).group) + L"   (" + std::to_wstring(counts[k]) + L")",
+					cat_info(static_cast<Cat>(k)).tone });
 			}
-			std::wstring head = std::wstring(cat_info(static_cast<Cat>(k)).group) + L"   (" + std::to_wstring(counts[k]) + L")";
-			LVGROUP      gr{};
-			gr.cbSize = sizeof(gr);
-			gr.mask = LVGF_HEADER | LVGF_GROUPID | LVGF_STATE;
-			gr.pszHeader = head.data();
-			gr.iGroupId = k + 1;
-			gr.stateMask = LVGS_COLLAPSIBLE;
-			gr.state = LVGS_COLLAPSIBLE;
-			ListView_InsertGroup(lv, -1, &gr);
 		}
-		int idx = 0, selIdx = -1;
 		g.selRow = -1;
 		for (const auto i : order) {
 			const Row&   r = g.rows[i];
-			std::wstring badge = badge_text(r);
-			LVITEMW      it{};
-			it.mask = LVIF_TEXT | LVIF_PARAM | LVIF_GROUPID;
-			it.iItem = idx;
-			it.pszText = badge.data();
-			it.lParam = static_cast<LPARAM>(i);
-			it.iGroupId = static_cast<int>(category(r)) + 1;
-			const int    at = ListView_InsertItem(lv, &it);
-			std::wstring cols[] = { r.file, used_text(r), folder_text(r.inLegacy), change_text(r), r.mod, r.built, widen(r.res.text) };
-			for (int k = 0; k < 7; ++k) {
-				ListView_SetItemText(lv, at, k + 1, cols[k].data());
-			}
-			// no tick box at all on a row that cannot move (state image 0)
-			ListView_SetItemState(lv, at, INDEXTOSTATEIMAGEMASK(r.canMove ? (r.ticked ? 2 : 1) : 0), LVIS_STATEIMAGEMASK);
+			const Cat    c = category(r);
+			const bool   moving = r.ticked && r.canMove;
+			ui::ListItem it;
+			it.param = static_cast<LPARAM>(i);
+			it.group = static_cast<int>(c) + 1;
+			it.canCheck = r.canMove;
+			it.checked = r.ticked;
+			it.dim = c == Cat::unused;
+			const auto cell = [](std::wstring text, ui::Tone tone = ui::Tone::neutral, bool colored = false, bool pill = false, bool bold = false,
+								  bool dot = false) { return ui::ListCell{ std::move(text), tone, colored, pill, bold, dot }; };
+			it.cells = { cell(badge_text(r), cat_info(c).tone, false, true),
+				cell(r.file, ui::Tone::neutral, false, false, r.exposed),
+				cell(r.exposed ? std::wstring(L"In use") : used_text(r), r.exposed ? ui::Tone::ok : ui::Tone::muted, true, false, false, r.exposed),
+				cell(folder_text(r.inLegacy)),
+				cell(change_text(r), moving ? ui::Tone::accent : ui::Tone::muted, true, false, moving),
+				cell(r.mod, ui::Tone::muted, true),
+				cell(r.built, ui::Tone::muted, true) };
+			it.note = status_text(r);
 			if (!g.selPath.empty() && lower(r.path) == lower(g.selPath)) {
-				selIdx = at;
+				d.selected = it.param;
 				g.selRow = static_cast<int>(i);
 			}
-			++idx;
+			d.items.push_back(std::move(it));
 		}
-		if (selIdx >= 0) {
-			ListView_SetItemState(lv, selIdx, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-			ListView_EnsureVisible(lv, selIdx, FALSE);
-		}
-		SendMessageW(lv, WM_SETREDRAW, TRUE, 0);
-		InvalidateRect(lv, nullptr, TRUE);
+		d.empty = !g.scanned       ? L"Pick your setup above and press Scan."
+		          : g.rows.empty() ? L"No SKSE plugin DLLs were found in this setup."
+		                           : L"Nothing to show here. Choose \"All plugins the game uses\" under Show, or clear the filter.";
+		d.sortCol = g.sortCol;
+		d.sortAsc = g.sortAsc;
+		ui::list_set(C(IDC_LIST), std::move(d));
 		g.filling = false;
 		update_details();
 		update_buttons();
@@ -2372,7 +2377,9 @@ namespace
 	void set_mode(Mode m, bool detect = true)
 	{
 		g.mode = m;
-		CheckRadioButton(g.wnd, IDC_MO2, IDC_RAW, m == Mode::mo2 ? IDC_MO2 : m == Mode::vortex ? IDC_VORTEX : IDC_RAW);
+		for (const int id : { IDC_MO2, IDC_VORTEX, IDC_RAW }) {
+			InvalidateRect(C(id), nullptr, FALSE);  // drawn from g.mode
+		}
 		g.rows.clear();
 		g.state = {};
 		g.setupProblems.clear();
@@ -2613,23 +2620,30 @@ namespace
 		return h;
 	}
 
-	// Controls painted on the light setup band (the rest sits on the window colour).
-	bool in_band(int id)
+	HWND make_button(const wchar_t* text, int id, DWORD style = 0)
+	{
+		const HWND h = make(L"BUTTON", text, BS_OWNERDRAW | WS_TABSTOP | style, id);
+		ui::track_hover(h);
+		return h;
+	}
+
+	// Controls that sit on a card (the surface colour); the rest sits on the window colour.
+	bool on_surface(int id)
 	{
 		switch (id) {
-		case IDC_TITLE:
-		case IDC_SUBTITLE:
 		case IDC_LBL_MGR:
-		case IDC_MO2:
-		case IDC_VORTEX:
-		case IDC_RAW:
 		case IDC_LBL_DET:
 		case IDC_LBL_PATH:
-		case IDC_LBL_GAME:
 		case IDC_HINT:
-		case IDC_SCAN:
+		case IDC_DETECT:
+		case IDC_FIND:
 		case IDC_BROWSE:
-		case IDC_FIND: return true;
+		case IDC_SCAN:
+		case IDC_LIST:
+		case IDC_DET_TITLE:
+		case IDC_DET_BADGE:
+		case IDC_DET_TEXT:
+		case IDC_LOG: return true;
 		}
 		return false;
 	}
@@ -2642,12 +2656,11 @@ namespace
 		auto f = [](int id, HFONT font) { SendMessageW(C(id), WM_SETFONT, reinterpret_cast<WPARAM>(font), FALSE); };
 		f(IDC_TITLE, g.fonts.title);
 		f(IDC_DET_TITLE, g.fonts.heading);
-		f(IDC_DET_BADGE, g.fonts.bold);
 		f(IDC_SELINFO, g.fonts.bold);
-		f(IDC_LOG_LBL, g.fonts.bold);
-		f(IDC_APPLY, g.fonts.bold);
 		f(IDC_HINT, g.fonts.caption);
 		f(IDC_UNDOINFO, g.fonts.caption);
+		f(IDC_SUBTITLE, g.fonts.caption);
+		f(IDC_SUMMARY, g.fonts.caption);
 		if (g.tip) {
 			SendMessageW(g.tip, WM_SETFONT, reinterpret_cast<WPARAM>(g.fonts.body), FALSE);
 		}
@@ -2657,28 +2670,67 @@ namespace
 	{
 		ui::Fonts old = g.fonts;
 		g.fonts = ui::make_fonts(static_cast<UINT>(g.dpi));
+		ui::set_context(&g.theme, &g.fonts, static_cast<UINT>(g.dpi));
 		set_fonts();
 		old.destroy();
 	}
 
 	void make_brushes()
 	{
-		for (HBRUSH* b : { &g.brWindow, &g.brBand }) {
+		for (HBRUSH* b : { &g.brWindow, &g.brSurface, &g.brInput }) {
 			if (*b) {
 				DeleteObject(*b);
 			}
 		}
 		g.brWindow = CreateSolidBrush(g.theme.window);
-		g.brBand = CreateSolidBrush(g.theme.band);
+		g.brSurface = CreateSolidBrush(g.theme.surface);
+		g.brInput = CreateSolidBrush(g.theme.input);
 	}
 
-	// A taller row than the font alone gives (a 1 px wide image list sets the row height).
-	void set_row_height()
+	// ---- settings (the theme): %LOCALAPPDATA%\SKSE-Bridge-Mover\settings.ini
+	void load_settings()
 	{
-		const HIMAGELIST il = ImageList_Create(1, S(26), ILC_COLOR32, 1, 0);
-		const HIMAGELIST old = ListView_SetImageList(C(IDC_LIST), il, LVSIL_SMALL);
-		if (old) {
-			ImageList_Destroy(old);
+		wchar_t v[32] = L"";
+		GetPrivateProfileStringW(L"UI", L"theme", L"dark", v, 32, g.settingsFile.c_str());
+		g.themeMode = _wcsicmp(v, L"light") == 0 ? ui::Mode::light : ui::Mode::dark;  // dark unless light was chosen here
+		g.logShown = GetPrivateProfileIntW(L"UI", L"log", 1, g.settingsFile.c_str()) != 0;
+	}
+
+	void save_settings()
+	{
+		const auto slash = g.settingsFile.find_last_of(L'\\');
+		if (slash != std::wstring::npos) {
+			SHCreateDirectoryExW(nullptr, g.settingsFile.substr(0, slash).c_str(), nullptr);
+		}
+		WritePrivateProfileStringW(L"UI", L"theme", g.themeMode == ui::Mode::light ? L"light" : L"dark", g.settingsFile.c_str());
+		WritePrivateProfileStringW(L"UI", L"log", g.logShown ? L"1" : L"0", g.settingsFile.c_str());
+	}
+
+	void apply_theme()
+	{
+		g.theme = ui::make_theme(g.themeMode);
+		make_brushes();
+		ui::set_context(&g.theme, &g.fonts, static_cast<UINT>(g.dpi));
+		if (g.wnd) {
+			ui::apply_titlebar(g.wnd, g.theme);
+			RedrawWindow(g.wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
+		}
+	}
+
+	void settings_menu()
+	{
+		RECT rc{};
+		GetWindowRect(C(IDC_SETTINGS), &rc);
+		const bool dark = g.themeMode == ui::Mode::dark;
+		SendMessageW(g.tip, TTM_POP, 0, 0);
+		const int  r = ui::popup(g.wnd, rc, { { 1, L"Dark theme", dark, false }, { 2, L"Light theme", !dark, false } }, S(200));
+		if (r == 1 || r == 2) {
+			const ui::Mode m = r == 1 ? ui::Mode::dark : ui::Mode::light;
+			if (m != g.themeMode) {
+				g.themeMode = m;
+				save_settings();
+				apply_theme();
+			}
 		}
 	}
 
@@ -2704,6 +2756,17 @@ namespace
 		return r.bottom - r.top;
 	}
 
+	int line_height(HFONT font)
+	{
+		const HDC     dc = GetDC(g.wnd);
+		const HGDIOBJ of = SelectObject(dc, font);
+		TEXTMETRICW   tm{};
+		GetTextMetricsW(dc, &tm);
+		SelectObject(dc, of);
+		ReleaseDC(g.wnd, dc);
+		return tm.tmHeight;
+	}
+
 	void layout()
 	{
 		if (!C(IDC_LIST)) {
@@ -2712,102 +2775,128 @@ namespace
 		RECT rc{};
 		GetClientRect(g.wnd, &rc);
 		const int W = rc.right, H = rc.bottom;
-		const int m = S(16), gap = S(8), h = S(28), lblW = S(104);
+		const int m = S(20), h = S(32), pad = S(16), lblW = S(104);
 		HDWP      dwp = BeginDeferWindowPos(48);
 		auto      at = [&](int id, int x, int y, int w, int hh) {
             dwp = DeferWindowPos(dwp, C(id), nullptr, x, y, std::max(w, 1), std::max(hh, 1), SWP_NOZORDER | SWP_NOACTIVATE);
 		};
+		// a single-line edit inside a rounded frame the window paints (g.inputs)
+		const int editH = line_height(g.fonts.body) + S(2);
+		g.inputs.clear();
+		auto input = [&](int id, int x, int y, int w) {
+			g.inputs.push_back({ id, RECT{ x, y, x + std::max(w, S(40)), y + h } });
+			at(id, x + S(12), y + (h - editH) / 2, std::max(w, S(40)) - S(24), editH);
+		};
+		g.cards.clear();
 
-		// status bar (sizes itself), two parts: messages | game, SKSE, legacy_runtime
-		SendMessageW(C(IDC_STATUS), WM_SIZE, 0, 0);
-		RECT sb{};
-		GetWindowRect(C(IDC_STATUS), &sb);
-		const int sbH = sb.bottom - sb.top;
-		int       parts[2] = { std::max(S(200), W - S(460)), -1 };
-		SendMessageW(C(IDC_STATUS), SB_SETPARTS, 2, reinterpret_cast<LPARAM>(parts));
-
-		// ---- setup band
-		int       y = S(12);
-		const int gameW = std::clamp(W / 4, S(230), S(360));
-		at(IDC_TITLE, m, y, W - 2 * m - gameW - S(130), S(36));
-		at(IDC_LBL_GAME, W - m - gameW - S(118), y + S(10), S(110), S(20));
-		at(IDC_GAME, W - m - gameW, y + S(6), gameW, S(320));
-		y += S(38);
-		const bool compact = H < S(760);  // short screens: no subtitle, smaller log
+		// ---- header: title, game version, settings
+		const bool compact = H < S(780);  // short screens: no subtitle, smaller log
+		int        y = S(16);
+		const int  gameW = std::clamp(W / 4, S(240), S(360));
+		const int  setW = S(104);
+		at(IDC_SETTINGS, W - m - setW, y, setW, h);
+		at(IDC_GAME, W - m - setW - S(10) - gameW, y, gameW, h);
+		at(IDC_LBL_GAME, W - m - setW - S(10) - gameW - S(10) - S(110), y + S(7), S(110), S(20));
+		at(IDC_TITLE, m, y - S(4), W - 2 * m - setW - gameW - S(150), S(38));
+		y += S(40);
 		ShowWindow(C(IDC_SUBTITLE), compact ? SW_HIDE : SW_SHOW);
 		if (!compact) {
 			at(IDC_SUBTITLE, m, y, W - 2 * m, S(20));
 			y += S(30);
 		} else {
-			y += S(4);
+			y += S(6);
 		}
-		at(IDC_LBL_MGR, m, y + S(5), lblW, S(20));
-		int x = m + lblW;
-		at(IDC_MO2, x, y, S(150), h);
-		x += S(156);
-		at(IDC_VORTEX, x, y, S(90), h);
-		x += S(96);
-		at(IDC_RAW, x, y, S(280), h);
-		y += h + gap;
-		at(IDC_LBL_DET, m, y + S(5), lblW, S(20));
-		at(IDC_FIND, W - m - S(140), y, S(140), h);
-		at(IDC_DETECT, m + lblW, y + S(1), W - 2 * m - lblW - S(148), S(320));
-		y += h + gap;
-		at(IDC_LBL_PATH, m, y + S(5), lblW, S(20));
-		at(IDC_SCAN, W - m - S(110), y, S(110), h);
-		at(IDC_BROWSE, W - m - S(110) - S(8) - S(110), y, S(110), h);
-		at(IDC_PATH, m + lblW, y + S(2), W - 2 * m - lblW - S(236), h - S(4));
-		y += h + S(6);
-		const int hintH = std::clamp(text_height(text_of(IDC_HINT), g.fonts.caption, W - 2 * m - lblW), S(16), S(48));
-		at(IDC_HINT, m + lblW, y, W - 2 * m - lblW, hintH);
-		y += hintH + S(12);
-		g.bandBottom = y;
+
+		// ---- source card: mod manager, detected setup, folder
+		const int cardTop = y, ix = m + pad, iw = W - 2 * m - 2 * pad;
+		y += pad;
+		at(IDC_LBL_MGR, ix, y + S(7), lblW, S(20));
+		int x = ix + lblW;
+		g.segments = { x, y, x + S(4) + S(160) + S(100) + S(150) + S(4), y + h };
+		x += S(3);
+		at(IDC_MO2, x, y + S(3), S(160), h - S(6));
+		x += S(160) + 1;
+		at(IDC_VORTEX, x, y + S(3), S(100), h - S(6));
+		x += S(100) + 1;
+		at(IDC_RAW, x, y + S(3), S(150), h - S(6));
+		const int segRight = g.segments.right;
+		if (iw >= S(1120)) {  // wide: the detected setups share the first row
+			at(IDC_LBL_DET, segRight + S(24), y + S(7), S(70), S(20));
+			at(IDC_FIND, ix + iw - S(140), y, S(140), h);
+			at(IDC_DETECT, segRight + S(24) + S(76), y, ix + iw - S(150) - (segRight + S(24) + S(76)), h);
+		} else {
+			y += h + S(10);
+			at(IDC_LBL_DET, ix, y + S(7), lblW, S(20));
+			at(IDC_FIND, ix + iw - S(140), y, S(140), h);
+			at(IDC_DETECT, ix + lblW, y, iw - lblW - S(150), h);
+		}
+		y += h + S(10);
+		at(IDC_LBL_PATH, ix, y + S(7), lblW, S(20));
+		at(IDC_SCAN, ix + iw - S(110), y, S(110), h);
+		at(IDC_BROWSE, ix + iw - S(110) - S(10) - S(110), y, S(110), h);
+		input(IDC_PATH, ix + lblW, y, iw - lblW - S(240));
+		y += h + S(8);
+		const int hintH = std::clamp(text_height(text_of(IDC_HINT), g.fonts.caption, iw - lblW), S(16), S(48));
+		at(IDC_HINT, ix + lblW, y, iw - lblW, hintH);
+		y += hintH + pad - S(2);
+		g.cards.push_back({ m, cardTop, W - m, y });
 		y += S(12);
 
 		// ---- banner, summary, toolbar
 		if (g.banner.on) {
-			const int bh = std::clamp(text_height(g.banner.text, g.fonts.body, W - 2 * m - S(64)) + S(16), S(44), S(110));
+			const int bh = std::clamp(text_height(g.banner.text, g.fonts.body, W - 2 * m - S(64)) + S(18), S(44), S(110));
 			at(IDC_BANNER, m, y, W - 2 * m, bh);
-			y += bh + S(10);
+			y += bh + S(12);
 		}
-		at(IDC_SUMMARY, m, y, W - 2 * m, S(20));
-		y += S(28);
+		at(IDC_SUMMARY, m + S(2), y, W - 2 * m - S(4), S(20));
+		y += S(26);
 		const int filterW = std::clamp(W / 4, S(220), S(340));
-		at(IDC_FILTER, m, y + S(2), filterW, h - S(4));
-		x = m + filterW + S(18);
-		at(IDC_LBL_SHOW, x, y + S(5), S(46), S(20));
-		x += S(48);
-		at(IDC_SHOW, x, y + S(1), S(250), S(200));
+		input(IDC_FILTER, m, y, filterW);
+		x = m + filterW + S(16);
+		at(IDC_LBL_SHOW, x, y + S(7), S(44), S(20));
+		x += S(50);
+		at(IDC_SHOW, x, y, S(250), h);
 		at(IDC_UNTICK, W - m - S(110), y, S(110), h);
-		at(IDC_TICK, W - m - S(110) - S(8) - S(130), y, S(130), h);
-		y += h + S(10);
+		at(IDC_TICK, W - m - S(110) - S(10) - S(130), y, S(130), h);
+		y += h + S(12);
 
-		// ---- bottom up: status bar, activity log, action bar
-		const int bottom = H - sbH;
-		const int logH = !g.logShown ? 0 : compact ? S(64) : std::clamp(H / 7, S(90), S(160));
-		const int logTop = bottom - S(10) - logH;
-		at(IDC_LOG, m, logTop, W - 2 * m, std::max(logH, 1));
-		const int logHead = logTop - S(4) - S(26);
-		at(IDC_LOG_LBL, m, logHead + S(4), S(200), S(20));
-		at(IDC_LOG_TOGGLE, W - m - S(110), logHead, S(110), S(26));
-		const int barH = S(56), barY = logHead - S(12) - barH;
+		// ---- bottom up: status strip (with the log's buttons), activity log, action bar
+		const int statusH = S(36);
+		g.statusBar = { 0, H - statusH, W, H };
+		const int sbY = H - statusH + (statusH - S(24)) / 2 + 1;
+		at(IDC_LOG_TOGGLE, W - m - S(92), sbY, S(92), S(24));
+		ShowWindow(C(IDC_COPYLOG), g.logShown ? SW_SHOW : SW_HIDE);
+		at(IDC_COPYLOG, W - m - S(92) - S(8) - S(84), sbY, S(84), S(24));
+		g.statusTextRight = W - m - S(92) - S(8) - (g.logShown ? S(84) + S(8) : 0) - S(8);
+		int bottom = H - statusH - S(10);
+		const int logH = !g.logShown ? 0 : compact ? S(66) : std::clamp(H / 7, S(100), S(170));
+		if (g.logShown) {
+			g.cards.push_back({ m, bottom - logH, W - m, bottom });
+			at(IDC_LOG, m + S(14), bottom - logH + S(8), W - 2 * m - S(20), logH - S(16));
+			bottom -= logH + S(10);
+		}
+		const int barH = S(48), barY = bottom - barH;
 		g.actionBar = { m, barY, W - m, barY + barH };
-		const int btnH = S(34), btnY = barY + (barH - btnH) / 2 + S(4);
-		at(IDC_APPLY, W - m - S(200), btnY, S(200), btnH);
-		at(IDC_UNDO, W - m - S(200) - S(10) - S(180), btnY, S(180), btnH);
-		const int infoW = W - 2 * m - S(200) - S(10) - S(180) - S(16);
-		at(IDC_SELINFO, m, barY + S(12), infoW, S(20));
-		at(IDC_UNDOINFO, m, barY + S(34), infoW, S(18));
+		const int btnH = S(36), btnY = barY + (barH - btnH) / 2;
+		at(IDC_APPLY, W - m - S(210), btnY, S(210), btnH);
+		at(IDC_UNDO, W - m - S(210) - S(10) - S(180), btnY, S(180), btnH);
+		const int infoW = W - 2 * m - S(210) - S(10) - S(180) - S(16);
+		at(IDC_SELINFO, m, barY + S(4), infoW, S(20));
+		at(IDC_UNDOINFO, m, barY + S(26), infoW, S(18));
 
-		// ---- list and details
-		const int mainBottom = barY - S(6);
-		const int detW = std::clamp(W * 32 / 100, S(320), S(540));
-		at(IDC_LIST, m, y, W - 2 * m - detW - S(12), mainBottom - y);
-		const int dx = W - m - detW, pad = S(14);
+		// ---- list and details cards
+		const int mainBottom = barY - S(12);
+		const int detW = std::clamp(W * 30 / 100, S(300), S(520));
+		const int listW = W - 2 * m - detW - S(12);
+		g.cards.push_back({ m, y, m + listW, mainBottom });
+		at(IDC_LIST, m + S(4), y + S(4), listW - S(8), mainBottom - y - S(8));
+		const int dx = W - m - detW;
 		g.detailsCard = { dx, y, W - m, mainBottom };
-		at(IDC_DET_TITLE, dx + pad, y + pad, detW - 2 * pad, S(28));
-		at(IDC_DET_BADGE, dx + pad, y + pad + S(32), S(130), S(22));
-		at(IDC_DET_TEXT, dx + pad, y + pad + S(64), detW - 2 * pad, std::max(mainBottom - (y + pad + S(64)) - S(8), 1));
+		g.cards.push_back(g.detailsCard);
+		at(IDC_DET_TITLE, dx + pad, y + pad - S(2), detW - 2 * pad, S(28));
+		at(IDC_DET_BADGE, dx + pad, y + pad + S(32), detW - 2 * pad, S(24));
+		const int textTop = y + pad + (g.detailsHasRow ? S(68) : S(38));  // the badge line is only there for a selected plugin
+		at(IDC_DET_TEXT, dx + pad, textTop, detW - 2 * pad + S(8), std::max(mainBottom - textTop - S(10), 1));
 		EndDeferWindowPos(dwp);
 		InvalidateRect(g.wnd, nullptr, TRUE);
 	}
@@ -2816,86 +2905,96 @@ namespace
 	{
 		RECT rc{};
 		GetClientRect(g.wnd, &rc);
-		RECT band{ 0, 0, rc.right, g.bandBottom };
-		FillRect(dc, &band, g.brBand);
-		RECT rest{ 0, g.bandBottom, rc.right, rc.bottom };
-		FillRect(dc, &rest, g.brWindow);
+		FillRect(dc, &rc, g.brWindow);
+		const int r = S(8);
+		for (const RECT& c : g.cards) {
+			ui::fill_round(dc, c, r, g.theme.surface, g.theme.border);
+		}
+		// the track behind the mod-manager choice
+		ui::fill_round(dc, g.segments, S(7), g.theme.window, g.theme.border);
+		// text boxes
+		const HWND focus = GetFocus();
+		for (const auto& [id, box] : g.inputs) {
+			ui::fill_round(dc, box, S(6), g.theme.input, focus == C(id) ? g.theme.accent : g.theme.inputBorder);
+		}
+		// status strip: messages | game, SKSE, legacy_runtime
 		const HBRUSH border = CreateSolidBrush(g.theme.border);
-		RECT         line{ 0, g.bandBottom, rc.right, g.bandBottom + 1 };
+		RECT         line{ 0, g.statusBar.top, rc.right, g.statusBar.top + 1 };
 		FillRect(dc, &line, border);
-		FrameRect(dc, &g.detailsCard, border);
-		RECT sep{ g.actionBar.left, g.actionBar.top, g.actionBar.right, g.actionBar.top + 1 };
-		FillRect(dc, &sep, border);
 		DeleteObject(border);
+		const HGDIOBJ of = SelectObject(dc, g.fonts.caption);
+		SetBkMode(dc, TRANSPARENT);
+		SIZE rs{};
+		GetTextExtentPoint32W(dc, g.statusRight.c_str(), static_cast<int>(g.statusRight.size()), &rs);
+		RECT right{ g.statusTextRight - rs.cx, g.statusBar.top + 1, g.statusTextRight, g.statusBar.bottom };
+		SetTextColor(dc, g.theme.subtle);
+		DrawTextW(dc, g.statusRight.c_str(), -1, &right, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+		RECT left{ S(20), g.statusBar.top + 1, std::max<LONG>(right.left - S(20), S(20)), g.statusBar.bottom };
+		SetTextColor(dc, g.theme.text);
+		DrawTextW(dc, g.statusLeft.c_str(), -1, &left, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+		SelectObject(dc, of);
 	}
 
 	void create_controls()
 	{
 		make(L"STATIC", L"SKSE-Bridge Mover", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, IDC_TITLE);
 		make(L"STATIC", L"Game version", SS_RIGHT, IDC_LBL_GAME);
-		make(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_GAME);
+		make(ui::kDropdownClass, L"", WS_TABSTOP, IDC_GAME);
+		make_button(L"Settings", IDC_SETTINGS);
 		make(L"STATIC",
 			L"Puts each SKSE plugin where it runs for your game: Data\\SKSE\\Plugins (SKSE loads it) or Data\\SKSE\\Plugins\\Legacy "
 			L"(SKSE-Bridge runs it). Scanning only reads files; nothing changes until you press Apply and confirm.",
 			SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, IDC_SUBTITLE);
 		make(L"STATIC", L"Mod manager", 0, IDC_LBL_MGR);
-		make(L"BUTTON", L"Mod Organizer 2", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, IDC_MO2);
-		make(L"BUTTON", L"Vortex", BS_AUTORADIOBUTTON, IDC_VORTEX);
-		make(L"BUTTON", L"No mod manager (Skyrim folder)", BS_AUTORADIOBUTTON, IDC_RAW);
+		make_button(L"Mod Organizer 2", IDC_MO2, WS_GROUP);
+		make_button(L"Vortex", IDC_VORTEX);
+		make_button(L"Skyrim folder", IDC_RAW);
 		make(L"STATIC", L"Detected", 0, IDC_LBL_DET);
-		make(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP | WS_GROUP, IDC_DETECT);
-		make(L"BUTTON", L"Search drives…", BS_PUSHBUTTON | WS_TABSTOP, IDC_FIND);
+		const HWND det = make(ui::kDropdownClass, L"", WS_TABSTOP | WS_GROUP, IDC_DETECT);
+		SendMessageW(det, ui::kTextSetBack, 1, 0);
+		make_button(L"Search drives…", IDC_FIND);
 		make(L"STATIC", L"Folder", 0, IDC_LBL_PATH);
-		make(WC_EDITW, L"", ES_AUTOHSCROLL | WS_TABSTOP | WS_BORDER, IDC_PATH);
+		make(WC_EDITW, L"", ES_AUTOHSCROLL | WS_TABSTOP, IDC_PATH);
 		SendMessageW(C(IDC_PATH), EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"The folder to scan (Browse, or pick a detected one)"));
-		make(L"BUTTON", L"Browse…", BS_PUSHBUTTON | WS_TABSTOP, IDC_BROWSE);
-		make(L"BUTTON", L"Scan", BS_OWNERDRAW | WS_TABSTOP, IDC_SCAN);
+		make_button(L"Browse…", IDC_BROWSE);
+		make_button(L"Scan", IDC_SCAN);
 		make(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, IDC_HINT);
 
 		const HWND banner = make(L"STATIC", L"", SS_OWNERDRAW | SS_NOPREFIX, IDC_BANNER);
 		ShowWindow(banner, SW_HIDE);
 		make(L"STATIC", L"", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, IDC_SUMMARY);
 
-		make(WC_EDITW, L"", ES_AUTOHSCROLL | WS_TABSTOP | WS_BORDER, IDC_FILTER);
+		make(WC_EDITW, L"", ES_AUTOHSCROLL | WS_TABSTOP, IDC_FILTER);
 		SendMessageW(C(IDC_FILTER), EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"Filter by plugin or mod  (Ctrl+F)"));
 		make(L"STATIC", L"Show", SS_RIGHT, IDC_LBL_SHOW);
-		const HWND show = make(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_SHOW);
+		const HWND show = make(ui::kDropdownClass, L"", WS_TABSTOP, IDC_SHOW);
 		for (const wchar_t* s : { L"Needs attention", L"All plugins the game uses", L"All copies, including unused" }) {
 			SendMessageW(show, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(s));
 		}
 		SendMessageW(show, CB_SETCURSEL, 0, 0);
-		make(L"BUTTON", L"Tick suggested", BS_PUSHBUTTON | WS_TABSTOP, IDC_TICK);
-		make(L"BUTTON", L"Untick all", BS_PUSHBUTTON | WS_TABSTOP, IDC_UNTICK);
+		make_button(L"Tick suggested", IDC_TICK);
+		make_button(L"Untick all", IDC_UNTICK);
 
-		const HWND lv = make(WC_LISTVIEWW, L"", LVS_REPORT | LVS_SHOWSELALWAYS | LVS_SINGLESEL | WS_TABSTOP | WS_BORDER, IDC_LIST);
-		SetWindowTheme(lv, L"Explorer", nullptr);
-		ListView_SetExtendedListViewStyle(lv, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_INFOTIP);
-		const std::pair<const wchar_t*, int> cols[] = { { L"Status", 132 }, { L"Plugin", 220 }, { L"Used by game", 170 }, { L"Folder", 100 },
-			{ L"Change", 140 }, { L"Source", 200 }, { L"Built", 86 }, { L"Why", 600 } };
-		for (int i = 0; i < 8; ++i) {
-			LVCOLUMNW col{};
-			col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
-			col.pszText = const_cast<LPWSTR>(cols[i].first);
-			col.cx = S(cols[i].second);
-			col.iSubItem = i;
-			ListView_InsertColumn(lv, i, &col);
-		}
-		ListView_EnableGroupView(lv, TRUE);
-		set_row_height();
+		const HWND lv = make(ui::kListClass, L"", WS_TABSTOP, IDC_LIST);
+		// Why a row is where it is goes on the row's second line; the widest columns give way first on a narrow window.
+		ui::list_set_columns(lv, { { L"Status", 132, 0, 0 }, { L"Plugin", 170, 3, 0 }, { L"Used by game", 112, 1, 3 }, { L"Folder", 104, 0, 4 },
+									 { L"Change", 118, 0, 1 }, { L"Source", 130, 2, 2 }, { L"Built", 92, 0, 5 } });
 
 		make(L"STATIC", L"Details", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, IDC_DET_TITLE);
-		make(L"STATIC", L"", SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX, IDC_DET_BADGE);
-		make(WC_EDITW, L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP, IDC_DET_TEXT);
+		make(L"STATIC", L"", SS_OWNERDRAW | SS_NOPREFIX, IDC_DET_BADGE);
+		const HWND det_text = make(ui::kTextClass, L"", WS_TABSTOP, IDC_DET_TEXT);
+		SendMessageW(det_text, ui::kTextSetBack, 1, 0);
 
 		make(L"STATIC", L"", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, IDC_SELINFO);
 		make(L"STATIC", L"", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, IDC_UNDOINFO);
-		make(L"BUTTON", L"Undo last change…", BS_PUSHBUTTON | WS_TABSTOP, IDC_UNDO);
-		make(L"BUTTON", L"Apply changes…", BS_OWNERDRAW | WS_TABSTOP, IDC_APPLY);
+		make_button(L"Undo last change…", IDC_UNDO);
+		make_button(L"Apply changes…", IDC_APPLY);
 
-		make(L"STATIC", L"Activity log", SS_LEFT | SS_NOPREFIX, IDC_LOG_LBL);
-		make(L"BUTTON", L"Hide log", BS_PUSHBUTTON | WS_TABSTOP, IDC_LOG_TOGGLE);
-		make(WC_EDITW, L"", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_HSCROLL | WS_BORDER | WS_TABSTOP, IDC_LOG);
-		make(STATUSCLASSNAMEW, L"", SBARS_SIZEGRIP, IDC_STATUS);
+		make_button(L"Copy log", IDC_COPYLOG);
+		make_button(g.logShown ? L"Hide log" : L"Show log", IDC_LOG_TOGGLE);
+		const HWND logw = make(ui::kTextClass, L"", WS_TABSTOP, IDC_LOG);
+		SendMessageW(logw, ui::kTextSetBack, 1, 0);
+		ShowWindow(logw, g.logShown ? SW_SHOW : SW_HIDE);
 
 		g.tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT, CW_USEDEFAULT,
 			CW_USEDEFAULT, CW_USEDEFAULT, g.wnd, nullptr, g.inst, nullptr);
@@ -2907,6 +3006,9 @@ namespace
 		add_tip(IDC_UNDO, L"Move the files of the last applied change back. Shows the files and asks first.");
 		add_tip(IDC_APPLY, L"Shows every file that will move, with its source and destination, and asks before anything changes.");
 		add_tip(IDC_SHOW, L"Needs attention: what to check or move. All plugins: also those that are fine. All copies: also copies the game does not use.");
+		add_tip(IDC_SETTINGS, L"Dark or light theme.");
+		add_tip(IDC_COPYLOG, L"Copy the whole activity log to the clipboard.");
+		add_tip(IDC_LOG_TOGGLE, L"Show or hide the activity log: everything the Mover found and did, for reports.");
 		set_fonts();
 	}
 
@@ -2918,159 +3020,7 @@ namespace
 		fill_list();
 	}
 
-	void update_sort_arrows()
-	{
-		const HWND hd = ListView_GetHeader(C(IDC_LIST));
-		for (int i = 0, n = Header_GetItemCount(hd); i < n; ++i) {
-			HDITEMW hi{};
-			hi.mask = HDI_FORMAT;
-			Header_GetItem(hd, i, &hi);
-			hi.fmt &= ~(HDF_SORTUP | HDF_SORTDOWN);
-			if (i == g.sortCol) {
-				hi.fmt |= g.sortAsc ? HDF_SORTUP : HDF_SORTDOWN;
-			}
-			Header_SetItem(hd, i, &hi);
-		}
-	}
-
 	bool row_ok(LPARAM i) { return i >= 0 && static_cast<std::size_t>(i) < g.rows.size(); }
-
-	LRESULT list_custom_draw(NMLVCUSTOMDRAW* cd)
-	{
-		switch (cd->nmcd.dwDrawStage) {
-		case CDDS_PREPAINT: return CDRF_NOTIFYITEMDRAW;
-		case CDDS_ITEMPREPAINT: return cd->dwItemType == LVCDI_GROUP ? CDRF_DODEFAULT : CDRF_NOTIFYSUBITEMDRAW;
-		case CDDS_ITEMPREPAINT | CDDS_SUBITEM:
-			{
-				if (g.theme.highContrast || cd->dwItemType == LVCDI_GROUP || !row_ok(cd->nmcd.lItemlParam)) {
-					return CDRF_DODEFAULT;
-				}
-				const Row& r = g.rows[static_cast<std::size_t>(cd->nmcd.lItemlParam)];
-				const Cat  c = category(r);
-				HFONT      f = g.fonts.body;
-				cd->clrText = c == Cat::unused ? ui::tone(g.theme, ui::Tone::muted).text : g.theme.text;
-				cd->clrTextBk = g.theme.window;
-				switch (cd->iSubItem) {
-				case 0:
-					{
-						const auto t = ui::tone(g.theme, cat_info(c).tone);
-						cd->clrText = t.text;
-						cd->clrTextBk = t.bg;
-						f = g.fonts.bold;
-						break;
-					}
-				case 1:
-					if (r.exposed) {
-						f = g.fonts.bold;
-					}
-					break;
-				case 2: cd->clrText = r.exposed ? ui::tone(g.theme, ui::Tone::ok).text : ui::tone(g.theme, ui::Tone::muted).text; break;
-				case 4:
-					if (r.ticked && r.canMove) {
-						cd->clrText = ui::tone(g.theme, ui::Tone::accent).text;
-						f = g.fonts.bold;
-					} else {
-						cd->clrText = g.theme.subtle;
-					}
-					break;
-				}
-				SelectObject(cd->nmcd.hdc, f);
-				return CDRF_NEWFONT;
-			}
-		}
-		return CDRF_DODEFAULT;
-	}
-
-	void select_row_details(int item)
-	{
-		LVITEMW it{};
-		it.mask = LVIF_PARAM;
-		it.iItem = item;
-		if (item >= 0 && ListView_GetItem(C(IDC_LIST), &it) && row_ok(it.lParam)) {
-			g.selRow = static_cast<int>(it.lParam);
-			g.selPath = g.rows[static_cast<std::size_t>(it.lParam)].path;
-		} else {
-			g.selRow = -1;
-			g.selPath.clear();
-		}
-		update_details();
-	}
-
-	LRESULT on_notify(NMHDR* nh)
-	{
-		if (nh->idFrom != IDC_LIST) {
-			return 0;
-		}
-		switch (nh->code) {
-		case NM_CUSTOMDRAW: return list_custom_draw(reinterpret_cast<NMLVCUSTOMDRAW*>(nh));
-		case LVN_ITEMCHANGING:
-			{
-				const auto* nm = reinterpret_cast<NMLISTVIEW*>(nh);
-				// a row that cannot move has no tick box, and its state cannot be changed
-				if (!g.filling && (nm->uChanged & LVIF_STATE) && ((nm->uNewState ^ nm->uOldState) & LVIS_STATEIMAGEMASK) && row_ok(nm->lParam) &&
-					!g.rows[static_cast<std::size_t>(nm->lParam)].canMove) {
-					return TRUE;
-				}
-				break;
-			}
-		case LVN_ITEMCHANGED:
-			{
-				const auto* nm = reinterpret_cast<NMLISTVIEW*>(nh);
-				if (g.filling || !(nm->uChanged & LVIF_STATE) || !row_ok(nm->lParam)) {
-					break;
-				}
-				Row& r = g.rows[static_cast<std::size_t>(nm->lParam)];
-				if ((nm->uNewState ^ nm->uOldState) & LVIS_STATEIMAGEMASK) {
-					r.ticked = r.canMove && (nm->uNewState & LVIS_STATEIMAGEMASK) == INDEXTOSTATEIMAGEMASK(2);
-					ListView_RedrawItems(C(IDC_LIST), nm->iItem, nm->iItem);
-					update_buttons();
-					if (g.selRow == static_cast<int>(nm->lParam)) {
-						update_details();
-					}
-				}
-				if ((nm->uNewState & LVIS_SELECTED) && !(nm->uOldState & LVIS_SELECTED)) {
-					select_row_details(nm->iItem);
-				} else if (!(nm->uNewState & LVIS_SELECTED) && (nm->uOldState & LVIS_SELECTED) && ListView_GetSelectedCount(C(IDC_LIST)) == 0) {
-					select_row_details(-1);
-				}
-				break;
-			}
-		case LVN_GETINFOTIPW:
-			{
-				auto*   tip = reinterpret_cast<NMLVGETINFOTIPW*>(nh);
-				LVITEMW it{};
-				it.mask = LVIF_PARAM;
-				it.iItem = tip->iItem;
-				ListView_GetItem(C(IDC_LIST), &it);
-				if (row_ok(it.lParam)) {
-					const Row&         r = g.rows[static_cast<std::size_t>(it.lParam)];
-					const std::wstring t = r.path + L"\n" + status_text(r) + L"\nBridge: " + widen(r.res.target.why);
-					wcsncpy_s(tip->pszText, tip->cchTextMax, t.c_str(), _TRUNCATE);
-				}
-				break;
-			}
-		case LVN_COLUMNCLICK:
-			{
-				const int col = reinterpret_cast<NMLISTVIEW*>(nh)->iSubItem;
-				g.sortAsc = col == g.sortCol ? !g.sortAsc : true;
-				g.sortCol = col;
-				update_sort_arrows();
-				fill_list();
-				break;
-			}
-		case LVN_GETEMPTYMARKUP:
-			{
-				auto*          em = reinterpret_cast<NMLVEMPTYMARKUP*>(nh);
-				const wchar_t* t = !g.scanned       ? L"Pick your setup above and press Scan."
-				                   : g.rows.empty() ? L"No SKSE plugin DLLs were found in this setup."
-				                                    : L"Nothing to show here. Choose \"All plugins the game uses\" under Show, or clear the filter.";
-				em->dwFlags = EMF_CENTERED;
-				wcsncpy_s(em->szMarkup, std::size(em->szMarkup), t, _TRUNCATE);
-				return TRUE;
-			}
-		}
-		return 0;
-	}
 
 	void copy_text(const std::wstring& s)
 	{
@@ -3093,42 +3043,29 @@ namespace
 		CloseClipboard();
 	}
 
-	void list_context_menu(LPARAM lp)
+	void set_ticked(LPARAM row, bool on)
 	{
-		const HWND lv = C(IDC_LIST);
-		int        item = -1;
-		POINT      pt{ static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp)) };
-		if (lp == -1) {  // keyboard: the selected row
-			item = ListView_GetNextItem(lv, -1, LVNI_SELECTED);
-			RECT ir{};
-			if (item < 0 || !ListView_GetItemRect(lv, item, &ir, LVIR_LABEL)) {
-				return;
-			}
-			pt = { ir.left, ir.bottom };
-			ClientToScreen(lv, &pt);
-		} else {
-			LVHITTESTINFO ht{};
-			ht.pt = pt;
-			ScreenToClient(lv, &ht.pt);
-			item = ListView_HitTest(lv, &ht);
-		}
-		LVITEMW it{};
-		it.mask = LVIF_PARAM;
-		it.iItem = item;
-		if (item < 0 || !ListView_GetItem(lv, &it) || !row_ok(it.lParam)) {
+		if (!row_ok(row)) {
 			return;
 		}
-		ListView_SetItemState(lv, item, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-		const Row&  r = g.rows[static_cast<std::size_t>(it.lParam)];
-		const HMENU m = CreatePopupMenu();
-		AppendMenuW(m, MF_STRING | (r.canMove ? 0u : MF_GRAYED), IDM_TOGGLE_TICK, r.ticked ? L"Untick" : L"Tick for Apply");
-		AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-		AppendMenuW(m, MF_STRING, IDM_OPEN_FOLDER, L"Open containing folder");
-		AppendMenuW(m, MF_STRING, IDM_COPY_PATH, L"Copy full path");
-		const int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, g.wnd, nullptr);
-		DestroyMenu(m);
+		Row& r = g.rows[static_cast<std::size_t>(row)];
+		r.ticked = r.canMove && on;
+		fill_list();  // the row's Change cell follows the tick
+	}
+
+	void list_context_menu(LPARAM row, POINT pt)
+	{
+		if (!row_ok(row)) {
+			return;
+		}
+		const Row& r = g.rows[static_cast<std::size_t>(row)];
+		const RECT at{ pt.x, pt.y, pt.x, pt.y };
+		const int  cmd = ui::popup(g.wnd, at,
+			{ { IDM_TOGGLE_TICK, r.ticked ? L"Untick" : L"Tick for Apply", false, !r.canMove }, { 0, L"", false, false },
+				{ IDM_OPEN_FOLDER, L"Open containing folder", false, false }, { IDM_COPY_PATH, L"Copy full path", false, false } },
+			S(220));
 		if (cmd == IDM_TOGGLE_TICK && r.canMove) {
-			ListView_SetCheckState(lv, item, !r.ticked);
+			set_ticked(row, !r.ticked);
 		} else if (cmd == IDM_OPEN_FOLDER) {
 			const std::wstring args = L"/select,\"" + r.path + L"\"";
 			ShellExecuteW(g.wnd, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
@@ -3137,11 +3074,47 @@ namespace
 		}
 	}
 
+	LRESULT on_notify(NMHDR* nh)
+	{
+		if (nh->idFrom != IDC_LIST) {
+			return 0;
+		}
+		const auto* n = reinterpret_cast<const ui::ListNotify*>(nh);
+		switch (nh->code) {
+		case ui::kListSelect:
+			if (row_ok(n->param)) {
+				g.selRow = static_cast<int>(n->param);
+				g.selPath = g.rows[static_cast<std::size_t>(n->param)].path;
+			} else {
+				g.selRow = -1;
+				g.selPath.clear();
+			}
+			update_details();
+			break;
+		case ui::kListCheck:
+			if (!g.filling) {
+				set_ticked(n->param, n->checked);
+			}
+			break;
+		case ui::kListSort:
+			g.sortAsc = n->column == g.sortCol ? !g.sortAsc : true;
+			g.sortCol = n->column;
+			fill_list();
+			break;
+		case ui::kListContext:
+			list_context_menu(n->param, n->pt);
+			break;
+		}
+		return 0;
+	}
+
 	void toggle_log()
 	{
 		g.logShown = !g.logShown;
 		ShowWindow(C(IDC_LOG), g.logShown ? SW_SHOW : SW_HIDE);
 		SetWindowTextW(C(IDC_LOG_TOGGLE), g.logShown ? L"Hide log" : L"Show log");
+		InvalidateRect(C(IDC_LOG_TOGGLE), nullptr, FALSE);
+		save_settings();
 		layout();
 	}
 
@@ -3153,16 +3126,6 @@ namespace
 		}
 		g.dpi = static_cast<int>(dpi);
 		apply_fonts();
-		const HWND lv = C(IDC_LIST);
-		for (int i = 0, n = Header_GetItemCount(ListView_GetHeader(lv)); i < n; ++i) {
-			ListView_SetColumnWidth(lv, i, MulDiv(ListView_GetColumnWidth(lv, i), static_cast<int>(dpi), static_cast<int>(old)));
-		}
-		// the tick box images are made for the DPI the list was created with: recreate them (ticks come back from the rows)
-		g.filling = true;  // the list resets every tick box here; the rows keep the ticks
-		ListView_SetExtendedListViewStyleEx(lv, LVS_EX_CHECKBOXES, 0);
-		ListView_SetExtendedListViewStyleEx(lv, LVS_EX_CHECKBOXES, LVS_EX_CHECKBOXES);
-		g.filling = false;
-		set_row_height();
 		SendMessageW(g.tip, TTM_SETMAXTIPWIDTH, 0, S(420));
 		if (suggestedRect) {
 			SetWindowPos(g.wnd, nullptr, suggestedRect->left, suggestedRect->top, suggestedRect->right - suggestedRect->left,
@@ -3172,11 +3135,24 @@ namespace
 		layout();
 	}
 
+	ui::ButtonKind button_kind(int id)
+	{
+		switch (id) {
+		case IDC_APPLY: return ui::ButtonKind::primary;
+		case IDC_SCAN: return g.scanned ? ui::ButtonKind::normal : ui::ButtonKind::primary;
+		case IDC_MO2: return g.mode == Mode::mo2 ? ui::ButtonKind::segmentOn : ui::ButtonKind::segment;
+		case IDC_VORTEX: return g.mode == Mode::vortex ? ui::ButtonKind::segmentOn : ui::ButtonKind::segment;
+		case IDC_RAW: return g.mode == Mode::raw ? ui::ButtonKind::segmentOn : ui::ButtonKind::segment;
+		}
+		return ui::ButtonKind::normal;
+	}
+
 	LRESULT CALLBACK wnd_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 	{
 		switch (msg) {
 		case WM_CREATE:
 			g.wnd = w;
+			ui::apply_titlebar(w, g.theme);
 			create_controls();
 			layout();
 			update_details();
@@ -3191,12 +3167,12 @@ namespace
 				// never larger than the monitor's work area (small laptop screens at 125-150 %)
 				MONITORINFO mi{};
 				mi.cbSize = sizeof(mi);
-				LONG maxW = S(900), maxH = S(600);
+				LONG maxW = S(960), maxH = S(640);
 				if (GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mi)) {
 					maxW = mi.rcWork.right - mi.rcWork.left;
 					maxH = mi.rcWork.bottom - mi.rcWork.top;
 				}
-				reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = { std::min<LONG>(S(900), maxW), std::min<LONG>(S(600), maxH) };
+				reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = { std::min<LONG>(S(960), maxW), std::min<LONG>(S(640), maxH) };
 				return 0;
 			}
 		case WM_DPICHANGED:
@@ -3204,21 +3180,17 @@ namespace
 			return 0;
 		case WM_SETTINGCHANGE:
 		case WM_SYSCOLORCHANGE:
-		case WM_THEMECHANGED:
-			g.theme = ui::make_theme();
-			make_brushes();
+			// The theme is the user's choice here, not Windows': only high-contrast mode and the system font follow the system.
+			apply_theme();
 			if (msg == WM_SETTINGCHANGE && wp == SPI_SETNONCLIENTMETRICS) {
 				apply_fonts();
-			}
-			if (msg == WM_SYSCOLORCHANGE) {
-				SendMessageW(C(IDC_LIST), WM_SYSCOLORCHANGE, 0, 0);
 			}
 			layout();
 			return 0;
 		case WM_ERASEBKGND:
 			paint_background(reinterpret_cast<HDC>(wp));
 			return 1;
-		case WM_PRINTCLIENT:  // themed controls ask for the background behind them
+		case WM_PRINTCLIENT:
 			paint_background(reinterpret_cast<HDC>(wp));
 			return 0;
 		case WM_PAINT:
@@ -3232,43 +3204,54 @@ namespace
 			{
 				const HDC  dc = reinterpret_cast<HDC>(wp);
 				const int  id = GetDlgCtrlID(reinterpret_cast<HWND>(lp));
-				const bool band = in_band(id);
-				if (id == IDC_DET_BADGE && g.selRow >= 0 && static_cast<std::size_t>(g.selRow) < g.rows.size()) {
-					const auto t = ui::tone(g.theme, cat_info(category(g.rows[static_cast<std::size_t>(g.selRow)])).tone);
-					if (g.brBadge) {
-						DeleteObject(g.brBadge);
-					}
-					g.brBadge = CreateSolidBrush(t.bg);
-					SetBkColor(dc, t.bg);
-					SetTextColor(dc, t.text);
-					return reinterpret_cast<LRESULT>(g.brBadge);
-				}
-				SetBkColor(dc, band ? g.theme.band : g.theme.window);
-				SetTextColor(dc, id == IDC_HINT || id == IDC_SUBTITLE || id == IDC_UNDOINFO || id == IDC_SUMMARY ? g.theme.subtle : g.theme.text);
-				return reinterpret_cast<LRESULT>(band ? g.brBand : g.brWindow);
+				const bool card = on_surface(id);
+				SetBkColor(dc, card ? g.theme.surface : g.theme.window);
+				SetTextColor(dc, id == IDC_HINT || id == IDC_SUBTITLE || id == IDC_UNDOINFO || id == IDC_SUMMARY || id == IDC_LBL_MGR || id == IDC_LBL_DET ||
+				                         id == IDC_LBL_PATH || id == IDC_LBL_GAME || id == IDC_LBL_SHOW
+				                     ? g.theme.subtle
+				                     : g.theme.text);
+				return reinterpret_cast<LRESULT>(card ? g.brSurface : g.brWindow);
 			}
-		case WM_CTLCOLORBTN:
-			return reinterpret_cast<LRESULT>(in_band(GetDlgCtrlID(reinterpret_cast<HWND>(lp))) ? g.brBand : g.brWindow);
+		case WM_CTLCOLOREDIT:
+			{
+				const HDC dc = reinterpret_cast<HDC>(wp);
+				SetBkColor(dc, g.theme.input);
+				SetTextColor(dc, g.theme.text);
+				return reinterpret_cast<LRESULT>(g.brInput);
+			}
 		case WM_DRAWITEM:
 			{
 				const auto* d = reinterpret_cast<const DRAWITEMSTRUCT*>(lp);
-				if (d->CtlID == IDC_BANNER) {
-					ui::draw_banner(d->hDC, d->rcItem, g.theme, g.banner.tone, g.banner.icon, g.banner.text, g.fonts.body, static_cast<UINT>(g.dpi));
-				} else if (d->CtlID == IDC_SCAN) {
-					ui::draw_button(*d, g.theme, g.fonts.body, !g.scanned, g.theme.band, static_cast<UINT>(g.dpi));
-				} else if (d->CtlID == IDC_APPLY) {
-					ui::draw_button(*d, g.theme, g.fonts.bold, true, g.theme.window, static_cast<UINT>(g.dpi));
+				const UINT  dpi = static_cast<UINT>(g.dpi);
+				const int   id = static_cast<int>(d->CtlID);
+				if (id == IDC_BANNER) {
+					ui::draw_banner(d->hDC, d->rcItem, g.theme, g.banner.tone, g.banner.icon, g.banner.text, g.fonts.body, dpi, g.theme.window);
+				} else if (id == IDC_DET_BADGE) {
+					FillRect(d->hDC, &d->rcItem, g.brSurface);
+					if (g.selRow >= 0 && static_cast<std::size_t>(g.selRow) < g.rows.size()) {
+						const Row&         r = g.rows[static_cast<std::size_t>(g.selRow)];
+						const std::wstring text = badge_text(r);
+						SIZE               sz{};
+						const HGDIOBJ      of = SelectObject(d->hDC, g.fonts.caption);
+						GetTextExtentPoint32W(d->hDC, text.c_str(), static_cast<int>(text.size()), &sz);
+						SelectObject(d->hDC, of);
+						RECT pill = d->rcItem;
+						pill.right = std::min<LONG>(pill.right, pill.left + sz.cx + S(24));
+						ui::draw_pill(d->hDC, pill, g.theme, cat_info(category(r)).tone, text, g.fonts.caption, dpi);
+					}
+				} else if (d->CtlType == ODT_BUTTON) {
+					const ui::ButtonKind kind = button_kind(id);
+					const bool           seg = id == IDC_MO2 || id == IDC_VORTEX || id == IDC_RAW;
+					const HFONT          font = id == IDC_COPYLOG || id == IDC_LOG_TOGGLE                                            ? g.fonts.caption
+					                            : kind == ui::ButtonKind::primary || kind == ui::ButtonKind::segmentOn ? g.fonts.bold
+					                                                                                                   : g.fonts.body;
+					ui::draw_button(*d, g.theme, font, kind,
+						seg ? g.theme.window : on_surface(id) ? g.theme.surface : g.theme.window, dpi);
 				}
 				return TRUE;
 			}
 		case WM_NOTIFY:
 			return on_notify(reinterpret_cast<NMHDR*>(lp));
-		case WM_CONTEXTMENU:
-			if (reinterpret_cast<HWND>(wp) == C(IDC_LIST)) {
-				list_context_menu(lp);
-				return 0;
-			}
-			break;
 		case WM_TIMER:
 			if (wp == IDT_WAIT && g.waitProc && WaitForSingleObject(g.waitProc, 0) != WAIT_TIMEOUT) {
 				start_after_game();
@@ -3280,6 +3263,18 @@ namespace
 		case WM_COMMAND:
 			{
 				const int id = LOWORD(wp), code = HIWORD(wp);
+				if (code == CBN_DROPDOWN && (id == IDC_GAME || id == IDC_DETECT || id == IDC_SHOW)) {
+					SendMessageW(g.tip, TTM_POP, 0, 0);  // no tooltip over the open list
+					return 0;
+				}
+				if ((id == IDC_PATH || id == IDC_FILTER) && (code == EN_SETFOCUS || code == EN_KILLFOCUS)) {
+					for (const auto& [box, rc] : g.inputs) {
+						if (box == id) {
+							RECT r = rc;
+							InvalidateRect(w, &r, TRUE);  // the frame shows the focus
+						}
+					}
+				}
 				switch (id) {
 				case IDC_MO2:
 				case IDC_VORTEX:
@@ -3332,6 +3327,8 @@ namespace
 				case IDC_APPLY: do_apply(); break;
 				case IDC_UNDO: do_undo(); break;
 				case IDC_LOG_TOGGLE: toggle_log(); break;
+				case IDC_COPYLOG: copy_text(text_of(IDC_LOG)); break;
+				case IDC_SETTINGS: settings_menu(); break;
 				}
 				return 0;
 			}
@@ -3352,10 +3349,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show)
 	InitCommonControlsEx(&icc);
 	g.inst = inst;
 	g.dpi = static_cast<int>(ui::dpi_of(nullptr));
-	g.theme = ui::make_theme();
-	make_brushes();
-	g.fonts = ui::make_fonts(static_cast<UINT>(g.dpi));
 	g.undoFile = join(known_folder(FOLDERID_LocalAppData), L"SKSE-Bridge-Mover\\moves.tsv");
+	g.settingsFile = join(known_folder(FOLDERID_LocalAppData), L"SKSE-Bridge-Mover\\settings.ini");
+	load_settings();
+	ui::init(inst);
+	g.fonts = ui::make_fonts(static_cast<UINT>(g.dpi));
+	apply_theme();
 	g.underUsvfs = GetModuleHandleW(L"usvfs_x64.dll") != nullptr;
 
 	int          argc = 0;
@@ -3448,6 +3447,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show)
 		}
 	}
 	g.fonts.destroy();
+	ui::shutdown();
 	CoUninitialize();
 	return 0;
 }
