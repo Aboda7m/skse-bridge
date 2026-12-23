@@ -31,3 +31,6 @@ trace-out/
 
 # local game logs (testers, crash logs)
 logs/
+
+# internal working notes (plugin status lists, scans): never committed
+internal/
