@@ -179,3 +179,58 @@ writing the hook at the new place, correcting the saved pointer). Needs 1.7.104 
 6. `move_hooks=0`: the same plugin gets the old `BLOCKED`/`WARNING` lines and nothing is moved.
 7. Two hosted plugins hooking the same moved call: both `hook MOVED` lines appear, the second one's "function the
    call goes to" is the first plugin's code, and both features work.
+
+## Plugins that read the Address Library file themselves (file_loader)
+
+Not covered by `tests/run.sh`: the detection on a real DLL, the version the plugin is shown, and the file hand-over in
+the running game. Needs 1.7.104, the 1.6.1170 Address Library file installed, and such a plugin in `Legacy\`
+(candidates: Unlimited Fast Travel, Immersive Equipment Displays; any SKSE64 plugin using `versionlibdb.h`).
+
+1. The plugin's block in `SKSE-Bridge.log` must say `TRANSLATED` with `reads the Address Library file itself (names
+   versionlib-*.bin, no CommonLib mapping): given a translated file for 1.6.1170.0 (file_loader)`. If it still says
+   `loaded natively`, send the `strings:` and `imports` lines of that block: the DLL was not recognised.
+2. `file loader: N IDs written as ...\SKSE-Bridge\<plugin>.versionlib-1-6-1170-0.bin` and `file loader: K file-open
+   import(s) of this plugin watched`, K at least 1.
+3. `[lib] <plugin>: opened versionlib-1-6-1170-0.bin (CreateFileW | fopen | std::ifstream ...): given the translated
+   copy`. This line is the proof that the plugin read the translated table.
+4. If instead `WARNING: <plugin> has not opened versionlib-1-6-1170-0.bin through any function the bridge watches`
+   appears after `T1`: the plugin read the library another way, or not during load. Do not play on with it; send the log.
+5. The plugin's own log must show its normal start (no "address library could not be loaded", no "addresses could not
+   be retrieved"). If it reports IDs that could not be retrieved, those IDs do not exist in 1.7.104: the list is in the
+   missing-ID report the bridge writes for the plugin.
+6. Use the plugin's features in game. For Unlimited Fast Travel also check the `[patch]` lines: its patches at
+   40445+0x282 are the known moved site of the hook-site map.
+7. `file_loader=0`: the plugin is `loaded natively` again and fails as before.
+
+## Input shadow (BSInputEventQueue)
+
+Not covered by `tests/run.sh`: everything in the running game. Needs 1.7.104 and a 1.6.1170 plugin in `Legacy\` that
+adds input events through `BSInputEventQueue` (a plugin that simulates key presses or attacks).
+
+1. The plugin's block must have `BSInputEventQueue: N reference(s) to the singleton ID (407374)`. The question box
+   lists `shadow input queue`; answer Yes. Then `input-shadow: ON`, `[shadow] EXPERIMENTAL shadow BSInputEventQueue
+   ready` and `[shadow] <plugin> uses the shadow(s) BSInputEventQueue with the 1.6 layout`.
+2. Trigger the plugin feature that simulates input. Expected `[shadow]` lines, first use only:
+   `<plugin> reads BSInputEventQueue+0x4 ... -> real +0x4` (count), `writes BSInputEventQueue+0x2x ... -> real +0x3x`
+   (its event, 8 higher), `reads/writes BSInputEventQueue+0x380 / +0x388 -> real +0x558 / +0x560` (queue), then
+   `<game code> reads BSInputEventQueue+0x.. (1.6 layout, pointer the plugin computed) -> real +0x..`, again 8 higher.
+3. The simulated input must take effect in game (the key press or attack happens) every time, not only the first.
+4. Real keyboard, mouse and gamepad input must keep working while the plugin is active, and menus must open and close.
+5. Any `[shadow] REFUSED` line or a crash with the fault at a shadow address: send the log. Set `"shadow_input": false`
+   in `Data\SKSE\Plugins\SKSE-Bridge\ShadowVM\<dll>.json` to turn it off for that plugin.
+6. A plugin that only reads input (an input handler) and still shows the question: answering Yes is harmless; say so in
+   the report, the detection is by the singleton ID alone.
+
+## Plugin classes with a changed vtable (derived_vtables)
+
+Needs 1.7.104 and a 1.6.1170 plugin in `Legacy\` with its own menu or input handler class. `vtderive_test --scan <dll>`
+says whether a DLL has one. Known from source: Skyrim Character Sheet (`stats_menu`, `faction_menu`), older builds.
+
+1. The plugin's block has `early: loader notification ... patched before DllMain`, and before `T0`:
+   `vtables: plugin class <name> (+0x30) derives from RE::MenuEventHandler: ADAPTED ... References moved: N in code`.
+   No `INCOMPATIBLE VTABLE` line for that class.
+2. Open the plugin's menu: buttons, thumbstick and mouse must do what they did on 1.6, with keyboard and gamepad.
+3. Close and reopen the menu several times, load a save with it, and quit to the main menu (destructor path).
+4. `its slot count does not fit the plugin's runtime`: the class was left alone. If its input is dead or it crashes,
+   send the DLL.
+5. `derived_vtables=0`: the `INCOMPATIBLE VTABLE` line is back and the menu's input misbehaves as before.

@@ -21,6 +21,9 @@ namespace bridge
 		unsigned    added;
 		bool        exactInsert;
 		const char* effect;
+		// Slots the interface has on 1.6, set only when the functions 1.7.99 added do nothing by default (return 0 or
+		// nothing), so a plugin class that lacks them can be given a stub (vtderive.h). 0 = no such class is adapted.
+		unsigned slots16{ 0 };
 	};
 
 	const std::vector<VtableChange>& vtable_changes();

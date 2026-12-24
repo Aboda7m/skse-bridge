@@ -38,3 +38,10 @@ ${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -o "$here/build/alprobe_test" "
 ${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -o "$here/build/sitemap_test" "$here/sitemap_test.cpp" "$here/../src/sitemap.cpp"
 "$here/build/sitemap_test"
 python3 -B "$here/real_sites.py" "$here/build/sitemap_test"
+# Address Library file writer (plugins that read the file themselves): round trip, then the real 1.6.1170 library re-encoded.
+${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -o "$here/build/libfile_test" "$here/libfile_test.cpp" "$here/../src/libfile.cpp"
+"$here/build/libfile_test"
+python3 -B "$here/real_libfile.py" "$here/build/libfile_test"
+# Plugin classes that derive from a changed game interface: a module image built in memory; the new tables are called.
+${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -o "$here/build/vtderive_test" "$here/vtderive_test.cpp" "$here/../src/vtderive.cpp" "$here/../src/vtchange.cpp"
+"$here/build/vtderive_test"

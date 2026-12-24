@@ -5,6 +5,7 @@
 // and Address Library ID lookups. What it cannot adapt: struct layouts, vtable slots, or any
 // change in what the game code behind an ID does.
 #include "common.h"
+#include "libfile.h"
 #include "loadrules.h"
 #include "trace.h"
 
@@ -28,6 +29,7 @@ namespace bridge
 			std::vector<std::wstring> plugins;  // empty = every *.dll in legacyDir
 			bool                      translate{ true };
 			bool                      spoofSkseRuntime{ true };
+			bool                      fileLoader{ true };   // [Translate] file_loader: translated library file for plugins that read it themselves
 			bool                      idTable{ true };
 			bool                      force{ false };
 			Version                   spoof{ { 1, 6, 1170, 0 } };
@@ -37,6 +39,7 @@ namespace bridge
 			bool                      faultLog{ true };
 			bool                      messagingFanout{ true };
 			bool                      patchAudit{ true };
+			bool                      derivedVtables{ true };  // [Compatibility] derived_vtables: vtderive.h
 			bool                      moveHooks{ true };    // [Compatibility] move_hooks: hook-site map (sitemap.h)
 			bool                      patchGuard{ true };
 			bool                      vtableAdapt{ true };  // [Compatibility] vtable_adapt: changed vtables in the plugin's layout
@@ -139,6 +142,7 @@ namespace bridge
 			c.translate = ini_bool(ini, L"Translate", L"enabled", true);
 			c.spoofSkseRuntime = ini_bool(ini, L"Translate", L"spoof_skse_runtime", true);
 			c.idTable = ini_bool(ini, L"Translate", L"id_table", true);
+			c.fileLoader = ini_bool(ini, L"Translate", L"file_loader", true);
 			c.force = ini_bool(ini, L"Translate", L"force", false);
 			c.addressLibrary = ini_string(ini, L"Translate", L"address_library", L"");
 			const auto spoof = ini_string(ini, L"Translate", L"legacy_runtime", L"1.6.1170.0");
@@ -154,6 +158,7 @@ namespace bridge
 			c.patchGuard = ini_bool(ini, L"Compatibility", L"patch_guard", true);
 			c.moveHooks = ini_bool(ini, L"Compatibility", L"move_hooks", true);
 			c.vtableAdapt = ini_bool(ini, L"Compatibility", L"vtable_adapt", true);
+			c.derivedVtables = ini_bool(ini, L"Compatibility", L"derived_vtables", true);
 			c.presentPluginPath = ini_bool(ini, L"Compatibility", L"present_plugin_path", true);
 			c.cosaveMux = ini_bool(ini, L"Compatibility", L"cosave_multiplex", true);
 			c.inferRemaps = ini_bool(ini, L"Translate", L"infer_renumbered", false);
@@ -451,12 +456,13 @@ namespace bridge
 		}
 
 		// ---- per-plugin choices: one JSON per plugin, one Yes/No question per plugin, asked once ----
-		// Keys: "shadow_vm", "shadow_player" (true/false), "present_version" ("1.7.104.0" or false). A key missing for a
+		// Keys: "shadow_vm", "shadow_player", "shadow_input" (true/false), "present_version" ("1.7.104.0" or false). A key missing for a
 		// fix the plugin needs means "not decided yet". Answers are tied to the DLL's SHA-256 (an updated DLL is asked again).
 		struct Choices
 		{
 			int     vm{ -1 };       // -1 undecided, 0 off, 1 on
 			int     player{ -1 };
+			int     input{ -1 };    // BSInputEventQueue shadow
 			int     present{ -1 };  // -1 undecided, 0 off, 1 on (presentVer)
 			Version presentVer{};
 		};
@@ -483,6 +489,7 @@ namespace bridge
 			};
 			ch.vm = flag("shadow_vm");
 			ch.player = flag("shadow_player");
+			ch.input = flag("shadow_input");
 			const std::string pv = json_value(t, "present_version");
 			if (pv == "false" || pv == "off" || pv == "no") {
 				ch.present = 0;
@@ -500,6 +507,9 @@ namespace bridge
 			}
 			if (ch.player >= 0) {
 				text += std::string("  \"shadow_player\": ") + (ch.player ? "true" : "false") + ",\r\n";
+			}
+			if (ch.input >= 0) {
+				text += std::string("  \"shadow_input\": ") + (ch.input ? "true" : "false") + ",\r\n";
 			}
 			if (ch.present == 1) {
 				text += "  \"present_version\": \"" + ch.presentVer.str('.') + "\",\r\n";
@@ -649,6 +659,39 @@ namespace bridge
 			return mapping_from_bytes(t.data(), bytes);
 		}
 
+		// The DLL reads the Address Library file itself: it names the file, has neither CommonLib mapping name, and
+		// imports a file-open function the interposer watches. Positive evidence only; anything else is left as it was.
+		bool reads_library_file(const PeReport& rep)
+		{
+			static const char* const kOpen[] = { "CreateFileW", "CreateFileA", "fopen", "_wfopen", "fopen_s", "_wfopen_s", "_fsopen", "_wfsopen",
+				"?_Fiopen@std@@YAPEAU_iobuf@@PEBDHH@Z", "?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z" };
+			if (!rep.strVersionlib || rep.strOffsetsMap || rep.strIddbShared) {
+				return false;
+			}
+			return std::any_of(std::begin(kOpen), std::end(kOpen), [&](const char* fn) { return rep.imports_fn(fn); });
+		}
+
+		// %TEMP%\SKSE-Bridge\<plugin>.<library name>: rewritten at every start, opened only by that plugin. Empty on failure.
+		std::wstring write_lib_file(const std::wstring& stem, const std::string& name, const std::vector<std::uint8_t>& bytes)
+		{
+			wchar_t     tmp[MAX_PATH + 1]{};
+			const DWORD n = GetTempPathW(MAX_PATH, tmp);
+			if (!n || n > MAX_PATH) {
+				return {};
+			}
+			const std::wstring dir = std::wstring(tmp) + L"SKSE-Bridge\\";
+			CreateDirectoryW(dir.c_str(), nullptr);
+			const std::wstring path = dir + stem + L"." + widen(name);
+			const HANDLE       h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+			if (h == INVALID_HANDLE_VALUE) {
+				return {};
+			}
+			DWORD      wrote = 0;
+			const bool ok = WriteFile(h, bytes.data(), static_cast<DWORD>(bytes.size()), &wrote, nullptr) && wrote == bytes.size();
+			CloseHandle(h);
+			return ok ? path : std::wstring{};
+		}
+
 		struct Plan
 		{
 			Version     target{};
@@ -751,6 +794,28 @@ namespace bridge
 			bool    wantPresent = false;
 			const bool ownV5 = pf.ok && rep.hasVersionData &&
 			                   reads_own_v5_library(rep.versionData.versionIndependence, rep.versionData.versionIndependenceEx, pf.real.v);
+			// A DLL that reads the Address Library file itself (meh321's versionlibdb.h, or a reader of its own) asks for no
+			// mapping the bridge could answer, so the rules above leave it native: on 1.7 it then fails on the new file
+			// format. It can be given the same translated table as a file (libfile.h). Target: the version it declares or
+			// [Targets] names, else legacy_runtime. Not when it declares this game, declares V5, or [Targets] says native.
+			bool fileLoader = false;
+			if (c.translate && c.fileLoader && c.idTable && pf.ok && !plan.translate && !ownV5 && reads_library_file(rep)) {
+				const auto         f = facts_of(rep, file);
+				const std::wstring over = ini_string(c.ini, L"Targets", file.c_str(), L"");
+				Version            named{};
+				bool               keep = iequals(over, L"native") || (!over.empty() && Version::parse(over, named) && named == pf.real);
+				for (const std::uint32_t v : f.compatibleVersions) {
+					keep = keep || (f.hasVersion && v && v == pf.real.pack());
+				}
+				const Version want = plan.target == pf.real ? c.spoof : plan.target;
+				if (!keep && !(want == pf.real)) {
+					plan.target = want;
+					plan.translate = true;
+					plan.why = "reads the Address Library file itself (names versionlib-*.bin, no CommonLib mapping): given a translated file for " +
+							   want.str('.') + " (file_loader)";
+					fileLoader = true;
+				}
+			}
 			if (pf.ok && !plan.translate && !ownV5) {  // a V5 plugin picks this game's library itself; never present another version
 				const auto list = supported_list(path);
 				if (!list.empty()) {
@@ -785,7 +850,7 @@ namespace bridge
 				built = presentCand;
 			}
 			bool       plugin17 = built.at_least(1, 7, 99);
-			bool       wantVm = false, wantPlayer = false;
+			bool       wantVm = false, wantPlayer = false, wantInput = false;
 			std::string sinks;
 			if (pf.ok && c.vmShadow) {
 				const VmScan vs = scan_vm_layout(path);
@@ -824,13 +889,19 @@ namespace bridge
 				}
 				wantVm = vs.idRefs && plugin17 != game17;
 				wantPlayer = vs.playerRefs && !vs.playerSinks.empty() && plugin17 != game17;
+				wantInput = vs.inputQueueRefs && plugin17 != game17;
+				if (wantInput) {
+					logf("  BSInputEventQueue: %u reference(s) to the singleton ID (407374). 1.7.99 moved its event arrays (+8) and its queue "
+						 "head/tail (0x380 -> 0x558): input events this plugin adds with the %s layout do not reach the game without the input shadow",
+						vs.inputQueueRefs, plugin17 ? "1.7" : "1.6");
+				}
 				if (vs.idRefs && !wantVm) {
 					logf("  SkyrimVM: same layout as the game; no shadow needed");
 				}
 			}
 
 			// One question per plugin, only for what is still undecided; the answer is saved for every listed fix.
-			const bool undecided = (wantPresent && ch.present < 0) || (wantVm && ch.vm < 0) || (wantPlayer && ch.player < 0);
+			const bool undecided = (wantPresent && ch.present < 0) || (wantVm && ch.vm < 0) || (wantPlayer && ch.player < 0) || (wantInput && ch.input < 0);
 			if (undecided && c.vmAsk) {
 				std::wstring text = file + L" was built for Skyrim " + (plugin17 ? L"1.7" : L"1.6") + L" and the game is " + pf.real.wstr(L'.') +
 				                    L". SKSE-Bridge can run it with these EXPERIMENTAL fixes:\n\n";
@@ -842,6 +913,9 @@ namespace bridge
 				}
 				if (wantPlayer && ch.player < 0) {
 					text += L"- shadow player (PlayerCharacter changed in 1.7; without it registering " + widen(sinks) + L" can hang or crash)\n";
+				}
+				if (wantInput && ch.input < 0) {
+					text += L"- shadow input queue (BSInputEventQueue changed in 1.7; without it key presses or other input it simulates are lost)\n";
 				}
 				text += L"\nYes = use these fixes\nNo = load it without them\n\nAsked once. Saved in Data\\SKSE\\Plugins\\SKSE-Bridge\\ShadowVM\\" + file +
 				        L".json (edit or delete it to change).";
@@ -856,6 +930,9 @@ namespace bridge
 				}
 				if (wantPlayer && ch.player < 0) {
 					ch.player = on;
+				}
+				if (wantInput && ch.input < 0) {
+					ch.input = on;
 				}
 				choicesChanged = true;
 			} else if (undecided) {
@@ -915,6 +992,12 @@ namespace bridge
 				logf("  player-shadow: %s", ch.player == 1 ? "ON" : "off");
 				if (ch.player == 1 && shadow_init(kShadowPlayer, pf.real, pf.entries)) {
 					shadowMask |= 1u << kShadowPlayer;
+				}
+			}
+			if (wantInput) {
+				logf("  input-shadow: %s", ch.input == 1 ? "ON" : "off");
+				if (ch.input == 1 && shadow_init(kShadowInputQueue, pf.real, pf.entries)) {
+					shadowMask |= 1u << kShadowInputQueue;
 				}
 			}
 			bool shadowVm = shadowMask != 0;
@@ -997,6 +1080,24 @@ namespace bridge
 					if (c.vtableAdapt && pf.ok) {
 						vt_adapt_table(table, direction, path, narrow(file));
 					}
+					if (fileLoader) {
+						std::vector<libfile::Row> rows;
+						rows.reserve(table.size());
+						for (const auto& e : table) {
+							if ((e.offset & kMissingOffset) != kMissingOffset) {  // an ID this game lacks is left out: the plugin's reader reports it
+								rows.push_back({ e.id, e.offset });
+							}
+						}
+						ic.libName = libfile::file_name(plan.target.v);
+						ic.libFile = write_lib_file(stem, ic.libName, libfile::encode(rows, plan.target.v));
+						if (ic.libFile.empty()) {
+							logf("  SKIP: could not write the translated Address Library file (GetLastError=%lu). Without it this plugin would read "
+								 "%s offsets on this game.", static_cast<unsigned long>(GetLastError()), plan.target.str('.').c_str());
+							return;
+						}
+						logf("  file loader: %zu IDs written as %s; the plugin gets it when it opens %s", rows.size(), narrow(ic.libFile).c_str(),
+							ic.libName.c_str());
+					}
 					ic.mapping = make_mapping(table);
 					ic.mappingBytes = table.size() * sizeof(IdEntry);
 					ic.idTable = ic.mapping != nullptr;
@@ -1041,6 +1142,7 @@ namespace bridge
 			}
 
 			// The interposer is installed for every hosted DLL (path, patch audit); version spoof and ID table only when translated.
+			ic.deriveDirection = c.derivedVtables ? direction : 0;
 			early_arm(path, file, ic, true, c.faultLog);
 			logf("  loading (DllMain and static initializers run now)");
 			SetLastError(0);
@@ -1064,14 +1166,19 @@ namespace bridge
 			if (shadowVm) {
 				shadow_add_module(mod, narrow(file), plugin17, shadowMask);
 			}
-			if (c.rttiScan) {
-				scan_rtti(mod, narrow(file), direction);
-			}
-
 			const InterposeResult ir = early.patched ? early.r : install_interposer(mod, file, ic);
 			logf("  interposer (%s): version W=%d/%d A=%d/%d id-table=%d/%d module-path=%d VirtualProtect=%d",
 				early.patched ? "early, before DllMain" : "late, after DllMain", ir.getFileVersionInfoW, ir.verQueryValueW, ir.getFileVersionInfoA,
 				ir.verQueryValueA, ir.openFileMappingW, ir.createFileMappingW, ir.modulePath, ir.virtualProtect);
+			if (fileLoader) {
+				logf("  file loader: %d file-open import(s) of this plugin watched for %s", ir.libOpen, ic.libName.c_str());
+			}
+			if (!early.patched && ic.deriveDirection) {
+				logf("  note: this plugin's own classes were adapted after its initializers ran; objects it had already created on the heap keep the old vtable");
+			}
+			if (c.rttiScan) {
+				scan_rtti(mod, narrow(file), direction);  // after the interposer: classes it adapted are not reported
+			}
 			if (!early.patched && plan.translate) {
 				logf("  note: %s; anything this plugin did with versions or IDs during DllMain/static init ran unpatched",
 					!early.available ? "loader notifications unavailable" : (!early.sawModule ? "no loader notification for this module" : "imports were not yet bound at the notification"));
@@ -1108,6 +1215,11 @@ namespace bridge
 				logf("  T1 SKSEPlugin_Load returned %s", result ? "true" : "false");
 			} else {
 				logf("  T1 SKSEPlugin_Load raised SEH exception 0x%08lX", code);
+			}
+			if (fileLoader && !interpose_lib_opens(narrow(file))) {
+				logf("  WARNING: %s has not opened %s through any function the bridge watches. If it read the real file another way it "
+					 "now holds %s offsets on this game: remove it from Legacy, or set [Targets] %s=native, and report it.",
+					narrow(file).c_str(), ic.libName.c_str(), plan.target.str('.').c_str(), narrow(file).c_str());
 			}
 			if (ic.patchAudit) {
 				patch_audit_flush("after SKSEPlugin_Load", narrow(file));

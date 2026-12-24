@@ -279,8 +279,8 @@ namespace bridge
 							break;
 						}
 					}
-					if (direction == 0) {
-						continue;  // plugin and game on the same side of 1.7.99
+					if (direction == 0 || vt_derive_settled(modName, cls, ch)) {
+						continue;  // plugin and game on the same side of 1.7.99, or the class was given a table that fits (vtderive_win.cpp)
 					}
 					++affected;
 					const std::string where = ch.exactInsert ? "at index " + std::to_string(ch.insertAt) : std::string("at an unknown index");

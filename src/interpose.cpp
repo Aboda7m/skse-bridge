@@ -16,9 +16,12 @@
 // Timing limit: the patch is applied after LoadLibraryW returns, so anything the legacy DLL
 // does with versions or IDs inside DllMain / static initializers has already run unpatched.
 #include "common.h"
+#include "libfile.h"
 #include "trace.h"
 
+#include <cstdio>
 #include <deque>
+#include <map>
 
 #if defined(_MSC_VER)
 #	include <intrin.h>
@@ -185,15 +188,130 @@ namespace bridge
 		HMODULE WINAPI Hook_GetModuleHandleA(LPCSTR file) { BRIDGE_MAPA(file); return ::GetModuleHandleA(file_); }
 		DWORD WINAPI Hook_GetFileAttributesW(LPCWSTR file) { BRIDGE_MAPW(file); return ::GetFileAttributesW(file_); }
 		DWORD WINAPI Hook_GetFileAttributesA(LPCSTR file) { BRIDGE_MAPA(file); return ::GetFileAttributesA(file_); }
+		// ---- Address Library file for plugins that read it themselves (libfile.h) ----
+		std::map<std::string, unsigned> g_libOpens;  // hosted module -> times it was handed its translated file
+
+		// True when `caller` is a hosted plugin that is given a translated library file and `file` names the library of
+		// its target runtime: `out` is the file to open instead.
+		template <class Ch>
+		bool lib_file_for(const void* caller, const Ch* file, const char* api, std::wstring& out)
+		{
+			ModuleCtx ctx;
+			if (!file || !find_ctx(caller, ctx) || ctx.cfg.libFile.empty() || !libfile::names_file(file, ctx.cfg.libName)) {
+				return false;
+			}
+			out = ctx.cfg.libFile;
+			AcquireSRWLockExclusive(&g_lock);
+			const bool first = g_libOpens[ctx.name]++ == 0;
+			ReleaseSRWLockExclusive(&g_lock);
+			if (first) {
+				logf("[lib] %s: opened %s (%s): given the translated copy %s", ctx.name.c_str(), ctx.cfg.libName.c_str(), api, narrow(out).c_str());
+			}
+			return true;
+		}
+
 		HANDLE WINAPI Hook_CreateFileW(LPCWSTR file, DWORD a, DWORD sh, LPSECURITY_ATTRIBUTES sa, DWORD cd, DWORD fl, HANDLE t)
 		{
+			const void* const caller = BRIDGE_RETURN_ADDRESS();
+			std::wstring      lib;
+			if (lib_file_for(caller, file, "CreateFileW", lib)) {
+				return ::CreateFileW(lib.c_str(), a, sh, sa, cd, fl, t);
+			}
 			BRIDGE_MAPW(file);
 			return ::CreateFileW(file_, a, sh, sa, cd, fl, t);
 		}
 		HANDLE WINAPI Hook_CreateFileA(LPCSTR file, DWORD a, DWORD sh, LPSECURITY_ATTRIBUTES sa, DWORD cd, DWORD fl, HANDLE t)
 		{
+			const void* const caller = BRIDGE_RETURN_ADDRESS();
+			std::wstring      lib;
+			if (lib_file_for(caller, file, "CreateFileA", lib)) {
+				return ::CreateFileW(lib.c_str(), a, sh, sa, cd, fl, t);
+			}
 			BRIDGE_MAPA(file);
 			return ::CreateFileA(file_, a, sh, sa, cd, fl, t);
+		}
+
+		// A plugin built with the DLL C runtime opens files inside ucrtbase.dll / msvcp140.dll, not through its own
+		// CreateFile import. Those functions are called by address: the bridge's own (static) runtime has other FILE objects.
+		// A hook is installed only on an import that resolves to exactly the function found here.
+		struct Crt
+		{
+			FILE* (__cdecl* open)(const char*, const char*){ nullptr };                 // fopen
+			FILE* (__cdecl* wopen)(const wchar_t*, const wchar_t*){ nullptr };          // _wfopen
+			errno_t (__cdecl* openS)(FILE**, const char*, const char*){ nullptr };      // fopen_s
+			errno_t (__cdecl* wopenS)(FILE**, const wchar_t*, const wchar_t*){ nullptr };  // _wfopen_s
+			FILE* (__cdecl* shOpen)(const char*, const char*, int){ nullptr };          // _fsopen
+			FILE* (__cdecl* wshOpen)(const wchar_t*, const wchar_t*, int){ nullptr };   // _wfsopen
+			FILE* (__cdecl* ios)(const char*, int, int){ nullptr };                     // std::_Fiopen (std::ifstream)
+			FILE* (__cdecl* wios)(const wchar_t*, int, int){ nullptr };
+		};
+		Crt g_crt;
+		constexpr char kFiopenA[] = "?_Fiopen@std@@YAPEAU_iobuf@@PEBDHH@Z";
+		constexpr char kFiopenW[] = "?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z";
+
+		void crt_resolve()
+		{
+			const auto get = [](const wchar_t* dll, const char* fn) -> void* {
+				const HMODULE m = GetModuleHandleW(dll);
+				return m ? reinterpret_cast<void*>(GetProcAddress(m, fn)) : nullptr;
+			};
+			g_crt.open = reinterpret_cast<decltype(g_crt.open)>(get(L"ucrtbase.dll", "fopen"));
+			g_crt.wopen = reinterpret_cast<decltype(g_crt.wopen)>(get(L"ucrtbase.dll", "_wfopen"));
+			g_crt.openS = reinterpret_cast<decltype(g_crt.openS)>(get(L"ucrtbase.dll", "fopen_s"));
+			g_crt.wopenS = reinterpret_cast<decltype(g_crt.wopenS)>(get(L"ucrtbase.dll", "_wfopen_s"));
+			g_crt.shOpen = reinterpret_cast<decltype(g_crt.shOpen)>(get(L"ucrtbase.dll", "_fsopen"));
+			g_crt.wshOpen = reinterpret_cast<decltype(g_crt.wshOpen)>(get(L"ucrtbase.dll", "_wfsopen"));
+			g_crt.ios = reinterpret_cast<decltype(g_crt.ios)>(get(L"msvcp140.dll", kFiopenA));
+			g_crt.wios = reinterpret_cast<decltype(g_crt.wios)>(get(L"msvcp140.dll", kFiopenW));
+		}
+
+		FILE* __cdecl Hook_fopen(const char* file, const char* mode)
+		{
+			const void* const caller = BRIDGE_RETURN_ADDRESS();
+			std::wstring      lib;
+			return lib_file_for(caller, file, "fopen", lib) ? g_crt.wopen(lib.c_str(), widen(mode ? mode : "rb").c_str()) : g_crt.open(file, mode);
+		}
+		FILE* __cdecl Hook_wfopen(const wchar_t* file, const wchar_t* mode)
+		{
+			const void* const caller = BRIDGE_RETURN_ADDRESS();
+			std::wstring      lib;
+			return g_crt.wopen(lib_file_for(caller, file, "_wfopen", lib) ? lib.c_str() : file, mode);
+		}
+		errno_t __cdecl Hook_fopen_s(FILE** out, const char* file, const char* mode)
+		{
+			const void* const caller = BRIDGE_RETURN_ADDRESS();
+			std::wstring      lib;
+			return lib_file_for(caller, file, "fopen_s", lib) ? g_crt.wopenS(out, lib.c_str(), widen(mode ? mode : "rb").c_str()) : g_crt.openS(out, file, mode);
+		}
+		errno_t __cdecl Hook_wfopen_s(FILE** out, const wchar_t* file, const wchar_t* mode)
+		{
+			const void* const caller = BRIDGE_RETURN_ADDRESS();
+			std::wstring      lib;
+			return g_crt.wopenS(out, lib_file_for(caller, file, "_wfopen_s", lib) ? lib.c_str() : file, mode);
+		}
+		FILE* __cdecl Hook_fsopen(const char* file, const char* mode, int share)
+		{
+			const void* const caller = BRIDGE_RETURN_ADDRESS();
+			std::wstring      lib;
+			return lib_file_for(caller, file, "_fsopen", lib) ? g_crt.wshOpen(lib.c_str(), widen(mode ? mode : "rb").c_str(), share) : g_crt.shOpen(file, mode, share);
+		}
+		FILE* __cdecl Hook_wfsopen(const wchar_t* file, const wchar_t* mode, int share)
+		{
+			const void* const caller = BRIDGE_RETURN_ADDRESS();
+			std::wstring      lib;
+			return g_crt.wshOpen(lib_file_for(caller, file, "_wfsopen", lib) ? lib.c_str() : file, mode, share);
+		}
+		FILE* __cdecl Hook_Fiopen(const char* file, int mode, int prot)
+		{
+			const void* const caller = BRIDGE_RETURN_ADDRESS();
+			std::wstring      lib;
+			return lib_file_for(caller, file, "std::ifstream", lib) ? g_crt.wios(lib.c_str(), mode, prot) : g_crt.ios(file, mode, prot);
+		}
+		FILE* __cdecl Hook_wFiopen(const wchar_t* file, int mode, int prot)
+		{
+			const void* const caller = BRIDGE_RETURN_ADDRESS();
+			std::wstring      lib;
+			return g_crt.wios(lib_file_for(caller, file, "std::ifstream", lib) ? lib.c_str() : file, mode, prot);
 		}
 
 
@@ -457,7 +575,8 @@ namespace bridge
 		}
 
 		// Replace every import-table slot of `mod` that imports `fn` by name. Returns slots patched.
-		int patch_iat(HMODULE mod, const char* fn, void* hook)
+		// onlyIf: patch a slot only when it currently holds this address.
+		int patch_iat(HMODULE mod, const char* fn, void* hook, const void* onlyIf = nullptr)
 		{
 			auto* const base = reinterpret_cast<std::uint8_t*>(mod);
 			const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
@@ -481,6 +600,9 @@ namespace bridge
 					if (std::strcmp(reinterpret_cast<const char*>(byName->Name), fn) != 0) {
 						continue;
 					}
+					if (onlyIf && slots->u1.Function != reinterpret_cast<ULONGLONG>(onlyIf)) {
+						continue;
+					}
 					DWORD old = 0;
 					if (VirtualProtect(&slots->u1.Function, sizeof(void*), PAGE_READWRITE, &old)) {
 						slots->u1.Function = reinterpret_cast<ULONGLONG>(hook);
@@ -491,6 +613,15 @@ namespace bridge
 			}
 			return patched;
 		}
+	}
+
+	unsigned interpose_lib_opens(const std::string& module)
+	{
+		AcquireSRWLockShared(&g_lock);
+		const auto     it = g_libOpens.find(module);
+		const unsigned n = it != g_libOpens.end() ? it->second : 0;
+		ReleaseSRWLockShared(&g_lock);
+		return n;
 	}
 
 	// True once the loader has written resolved addresses into the module's import table. Before binding,
@@ -589,6 +720,35 @@ namespace bridge
 				r.modulePath += patch_iat(legacy, "GetFileVersionInfoA", reinterpret_cast<void*>(&Hook_GetFileVersionInfoA));
 			}
 		}
+		if (!cfg.libFile.empty()) {
+			// Also installed above when the plugin's path is presented; patching a slot again with the same hook changes nothing.
+			r.libOpen += patch_iat(legacy, "CreateFileW", reinterpret_cast<void*>(&Hook_CreateFileW));
+			r.libOpen += patch_iat(legacy, "CreateFileA", reinterpret_cast<void*>(&Hook_CreateFileA));
+			crt_resolve();
+			// name, hook, the function the import must resolve to, the wide function the hook hands the file to
+			const struct
+			{
+				const char* fn;
+				void*       hook;
+				void*       real;
+				void*       wide;
+			} crtHooks[] = {
+				{ "fopen", reinterpret_cast<void*>(&Hook_fopen), reinterpret_cast<void*>(g_crt.open), reinterpret_cast<void*>(g_crt.wopen) },
+				{ "_wfopen", reinterpret_cast<void*>(&Hook_wfopen), reinterpret_cast<void*>(g_crt.wopen), reinterpret_cast<void*>(g_crt.wopen) },
+				{ "fopen_s", reinterpret_cast<void*>(&Hook_fopen_s), reinterpret_cast<void*>(g_crt.openS), reinterpret_cast<void*>(g_crt.wopenS) },
+				{ "_wfopen_s", reinterpret_cast<void*>(&Hook_wfopen_s), reinterpret_cast<void*>(g_crt.wopenS), reinterpret_cast<void*>(g_crt.wopenS) },
+				{ "_fsopen", reinterpret_cast<void*>(&Hook_fsopen), reinterpret_cast<void*>(g_crt.shOpen), reinterpret_cast<void*>(g_crt.wshOpen) },
+				{ "_wfsopen", reinterpret_cast<void*>(&Hook_wfsopen), reinterpret_cast<void*>(g_crt.wshOpen), reinterpret_cast<void*>(g_crt.wshOpen) },
+				{ kFiopenA, reinterpret_cast<void*>(&Hook_Fiopen), reinterpret_cast<void*>(g_crt.ios), reinterpret_cast<void*>(g_crt.wios) },
+				{ kFiopenW, reinterpret_cast<void*>(&Hook_wFiopen), reinterpret_cast<void*>(g_crt.wios), reinterpret_cast<void*>(g_crt.wios) },
+			};
+			for (const auto& h : crtHooks) {
+				if (h.real && h.wide) {
+					r.libOpen += patch_iat(legacy, h.fn, h.hook, h.real);
+				}
+			}
+		}
+		vt_derive_apply(legacy, ctx.name, cfg.deriveDirection);
 		if (cfg.patchAudit) {
 			r.virtualProtect = patch_iat(legacy, "VirtualProtect", reinterpret_cast<void*>(&Hook_VirtualProtect));
 		}

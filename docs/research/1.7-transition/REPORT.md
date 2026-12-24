@@ -282,7 +282,7 @@ Not visible to the RTTI method; listed in CommonLibSSE-NG `9955ae3` under `RUNTI
 
 | Type | Change |
 |---|---|
-| `BSInputEventQueue` | runtime data 0x20 → 0x28; queue head/tail 0x380/0x388 → 0x558/0x560; new event data at 0x388 |
+| `BSInputEventQueue` | **Verified** in both executables (functions 68685-68691, constructor 68616 / 524130): the six event counts stay at 0x04-0x18; three new counts at 0x1C-0x24; the six event arrays 0x20-0x37F move +8 (0x28-0x387, same element sizes); three new arrays at 0x388, 0x4A8, 0x518; queue head/tail 0x380/0x388 → 0x558/0x560. Singleton pointer: ID 407374 |
 | `LookHandler` | new 1.7.99 runtime data block at 0x10 (0xA8 bytes) |
 | `AttackBlockHandler` | runtime data 0x18 → 0x58 |
 | `LockpickingMenu`, `BookMenu`, `TESTopicInfo`, `bhkWorld` | new trailing runtime data blocks |

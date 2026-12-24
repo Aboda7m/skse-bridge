@@ -266,6 +266,16 @@ namespace bridge::shadow
 
 	bool map_offset(const Layout& k, std::uint64_t o, bool plugin17, bool game17, std::uint64_t& out) noexcept
 	{
+		if (!k.segments.empty() && plugin17 != game17) {
+			for (const Segment& s : k.segments) {
+				const std::uint64_t from = plugin17 ? s.to17 : s.from16, to = plugin17 ? s.from16 : s.to17;
+				if (o >= from && o - from < s.size) {
+					out = to + (o - from);
+					return !k.span || out < k.span;
+				}
+			}
+			return false;  // a member only the plugin's layout has (padding, or a pool the other runtime lacks)
+		}
 		if (plugin17 == game17 || o < k.insertAt) {
 			out = o;
 		} else if (!plugin17) {
@@ -281,6 +291,9 @@ namespace bridge::shadow
 	std::vector<std::uint64_t> plugin_bases(const Layout& k, bool plugin17, bool game17)
 	{
 		std::vector<std::uint64_t> out;
+		if (!k.segments.empty()) {
+			return { 0 };  // no base subobjects
+		}
 		for (const auto g : k.gameBases) {
 			if (plugin17 == game17 || g < k.insertAt) {
 				out.push_back(g);
@@ -300,7 +313,7 @@ namespace bridge::shadow
 		return out;
 	}
 
-	GameAccess resolve_game(const Layout& k, bool plugin17, bool game17, std::int64_t regOff, std::uint64_t o, std::int64_t hint)
+	GameAccess resolve_game(const Layout& k, bool plugin17, bool game17, std::int64_t regOff, std::uint64_t o, std::int64_t hint, bool gameHoldsObject)
 	{
 		GameAccess a;
 		const auto in = [](const std::vector<std::uint64_t>& v, std::uint64_t x) { return std::binary_search(v.begin(), v.end(), x); };
@@ -317,6 +330,26 @@ namespace bridge::shadow
 		if (plugin17 == game17) {
 			a.rule = Rule::sameLayout;
 			a.real = o;
+			return a;
+		}
+		if (k.interiorIsPlugin) {
+			if (regOff <= 0 || gameHoldsObject) {
+				a.rule = Rule::gameLayout;  // the object itself, or a member pointer the game may have made from it
+				a.real = o;
+				a.exists = !k.span || o < k.span;
+			} else {
+				// A pointer to a member, and game code never got the object: the plugin computed it (an event in one of
+				// the queue's arrays). The member moves with the plugin's layout; the game's displacement is kept.
+				const auto    r = static_cast<std::uint64_t>(regOff);
+				std::uint64_t m = 0;
+				a.rule = Rule::pluginInterior;
+				a.pluginBase = r;
+				a.exists = map_offset(k, r, plugin17, game17, m);
+				a.real = m + (o - r);
+				if (k.span && a.real >= k.span) {
+					a.exists = false;
+				}
+			}
 			return a;
 		}
 		if (regOff < 0 || static_cast<std::uint64_t>(regOff) < k.insertAt) {
@@ -369,6 +402,7 @@ namespace bridge::shadow
 		case Rule::pluginBase: return "plugin-passed base";
 		case Rule::nested: return "inside plugin-passed base";
 		case Rule::ambiguous: return "ambiguous, game layout assumed";
+		case Rule::pluginInterior: return "pointer the plugin computed";
 		}
 		return "?";
 	}

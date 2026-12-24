@@ -8,13 +8,16 @@ namespace bridge
 	// The other four (defect V2): slot counts from SkyrimSE.exe 1.6.1170 vs 1.7.104 RTTI
 	//   (docs/research/1.7-transition/evidence/vtable_changes.csv). [Verified] Their insertion points cannot be read
 	//   from the binaries (identical default stubs, REPORT 7.1), so every slot is treated as moved. [Unknown]
+	// slots16 and the defaults of the new slots: base-class vtables of both executables. MenuEventHandler 6 -> 8, new slots
+	//   2-3 `xor al,al; ret`; PlayerInputHandler 5 -> 7, new slots 2-3 `ret 0`. The two system utilities are left at 0:
+	//   their new functions write through a pointer or return true. [Verified]
 	const std::vector<VtableChange>& vtable_changes()
 	{
 		static const std::vector<VtableChange> k = {
 			{ "MenuEventHandler@@", "RE::MenuEventHandler", 2, 2, true,
-				"1.7.99 calls ProcessKinect/Thumbstick/MouseMove/Button at slots 4-7 (were 2-5); slots 2-3 are new (MotionGesture, Sixaxis)" },
+				"1.7.99 calls ProcessKinect/Thumbstick/MouseMove/Button at slots 4-7 (were 2-5); slots 2-3 are new (MotionGesture, Sixaxis)", 6 },
 			{ "PlayerInputHandler@@", "RE::PlayerInputHandler", 2, 2, true,
-				"1.7.99 calls ProcessThumbstick/MouseMove/Button at slots 4-6 (were 2-4); slots 2-3 are new (MotionGesture, Sixaxis)" },
+				"1.7.99 calls ProcessThumbstick/MouseMove/Button at slots 4-6 (were 2-4); slots 2-3 are new (MotionGesture, Sixaxis)", 5 },
 			{ "BSSystemUtility@@", "RE::BSSystemUtility", 2, 1, true, "every slot from 2 moved up by 1" },
 			{ "BSSaveDataSystemUtility@@", "RE::BSSaveDataSystemUtility", 5, 6, true, "every slot from 5 moved up by 6" },
 			{ "BSGamerProfile@@", "BSGamerProfile", 0, 2, false, "2 slots added (6 -> 8), position unknown: every slot treated as moved" },

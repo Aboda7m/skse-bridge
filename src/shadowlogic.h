@@ -51,6 +51,12 @@ namespace bridge::shadow
 	//  - otherwise: move it back to shadow space by the same amount the instruction moved it (string ops, rep)
 	[[nodiscard]] std::uint64_t restore(const Insn& d, int reg, std::uint64_t orig, std::uint64_t expect, std::uint64_t now) noexcept;
 
+	// A range of members that moved as a block: [from16, from16 + size) in the 1.6 layout is at to17 in the 1.7 layout.
+	struct Segment
+	{
+		std::uint64_t from16, size, to17;
+	};
+
 	// One class whose members from `insertAt` on moved by `inserted` bytes in 1.7.99.
 	struct Layout
 	{
@@ -58,6 +64,12 @@ namespace bridge::shadow
 		std::uint64_t              inserted{ 0 };
 		std::uint64_t              span{ 0 };       // bytes the shadow covers; real offsets at or past it are refused
 		std::vector<std::uint64_t> gameBases;       // base-subobject offsets in the running game's layout (RTTI), incl. 0
+		// A class whose ranges moved by different amounts (BSInputEventQueue). Not empty: used instead of insertAt/inserted.
+		// A member outside every range exists in one layout only.
+		std::vector<Segment>       segments{};
+		// The class has no base subobjects, and the plugin's own (inline) code hands the game pointers to its members:
+		// an interior pointer game code holds was computed by the plugin, with the plugin's layout (resolve_game).
+		bool                       interiorIsPlugin{ false };
 	};
 
 	// Plugin-layout offset -> game offset. False when the member does not exist in the running game.
@@ -73,6 +85,7 @@ namespace bridge::shadow
 		pluginBase,   // the register is a base subobject only the plugin's layout has: the plugin passed it in
 		nested,       // inside the plugin-passed subobject this thread saw last
 		ambiguous,    // interior pointer at or past the insertion point that is no known base: game layout assumed
+		pluginInterior,  // interiorIsPlugin: a pointer to a member that the plugin computed; moved with the plugin's layout
 	};
 	struct GameAccess
 	{
@@ -83,6 +96,9 @@ namespace bridge::shadow
 	};
 	// Game code dereferences a shadow pointer: `regOff` = the register's offset from the shadow start, `o` = the
 	// accessed offset. `hint` = plugin-layout base offset the same thread passed in last (-1 none).
-	[[nodiscard]] GameAccess resolve_game(const Layout& k, bool plugin17, bool game17, std::int64_t regOff, std::uint64_t o, std::int64_t hint);
+	// `gameHoldsObject` (interiorIsPlugin only): game code on this thread used the whole object since the plugin last ran,
+	// so an interior pointer may be the game's own: the game's layout is used.
+	[[nodiscard]] GameAccess resolve_game(const Layout& k, bool plugin17, bool game17, std::int64_t regOff, std::uint64_t o, std::int64_t hint,
+		bool gameHoldsObject = false);
 	[[nodiscard]] const char* rule_name(Rule r) noexcept;
 }

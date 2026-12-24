@@ -324,6 +324,11 @@ namespace bridge
 		std::size_t sharedBytes{ 0 };
 		std::wstring realPath;         // the DLL's actual path (Legacy\<file>)
 		std::wstring presentPath;      // path GetModuleFileName reports for it; empty = real path
+		// For a plugin that reads the Address Library file itself (libfile.h): when it opens `libName`
+		// ("versionlib-1-6-1170-0.bin", any folder), it is given `libFile`, the translated table written as a file.
+		std::wstring libFile;
+		std::string  libName;
+		int          deriveDirection{ 0 };  // vtable_direction when the plugin's own classes are to be adapted (vtderive.h), else 0
 	};
 
 	struct InterposeResult
@@ -336,11 +341,13 @@ namespace bridge
 		int createFileMappingW{ 0 };
 		int virtualProtect{ 0 };
 		int modulePath{ 0 };
+		int libOpen{ 0 };  // file-open imports watched for libFile
 		int openFileMappingA{ 0 };  // GetModuleFileName + path-taking functions that map the presented path back
 	};
 
 	InterposeResult install_interposer(HMODULE legacy, const std::wstring& name, const InterposeConfig& cfg);
 	bool            imports_bound(HMODULE mod);
+	unsigned        interpose_lib_opens(const std::string& module);  // times the module was handed its libFile
 
 	// ---- patchaudit.cpp : what hosted plugins write into SkyrimSE.exe, and the patch guard ----
 	// legacy/current: Address Libraries sorted by ID. guard: refuse writes judged to land on the wrong code.
@@ -361,6 +368,10 @@ namespace bridge
 	// ---- vtadapt.cpp : vtables that gained slots in 1.7.99, answered in the plugin's layout ----
 	// For a plugin on the other side of 1.7.99: points the IDs of changed vtables the plugin references at a
 	// bridge-owned copy laid out as the plugin expects. Returns the number of IDs redirected.
+	// ---- vtderive_win.cpp : plugin classes that derive from an interface that gained slots (vtderive.h) ----
+	// Gives such classes a vtable in this game's layout. Call before the module's initializers run. Returns classes adapted.
+	int  vt_derive_apply(HMODULE mod, const std::string& module, int direction);
+	bool vt_derive_settled(const std::string& module, const std::string& cls, const VtableChange& ch);  // adapted, or found not to need it
 	int  vt_adapt_table(std::vector<IdEntry>& table, int direction, const std::wstring& pluginPath, const std::string& module);
 	void vt_adapt_protect(const std::string& module, const void* addr, std::size_t size);  // after a hosted plugin's VirtualProtect
 	void vt_adapt_refresh();                 // before messages reach hosted plugins: copy slots they have not written from the game
@@ -371,7 +382,8 @@ namespace bridge
 	{
 		kShadowSkyrimVM = 0,
 		kShadowPlayer = 1,
-		kShadowClassCount = 2
+		kShadowInputQueue = 2,
+		kShadowClassCount = 3
 	};
 	struct VmScan
 	{
@@ -384,6 +396,7 @@ namespace bridge
 		unsigned                   playerRefs{ 0 };            // immediates 403521 (PlayerCharacter singleton ID)
 		std::vector<std::string>   playerSinks;                // sinks for player event sources that moved in 1.7.99
 		unsigned                   defaultObjectRefs{ 0 };     // immediates 13894 (BGSDefaultObjectManager::GetSingleton)
+		unsigned                   inputQueueRefs{ 0 };        // immediates 407374 (BSInputEventQueue singleton ID), plus VariantID tables
 	};
 	VmScan        scan_vm_layout(const std::wstring& path);
 	bool          shadow_init(ShadowClass cls, const Version& game, const std::vector<IdEntry>& gameLib);

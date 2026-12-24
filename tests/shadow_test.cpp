@@ -146,6 +146,37 @@ int main()
 		expect(pick_sum_reg(dst, off, exe, fault) == 3, "sum    mov [rax+rbx],rax stores rax -> carry it in rbx instead");
 	}
 
+	// ---- BSInputEventQueue: three ranges that moved by different amounts; pointers to events the plugin computed ----
+	{
+		Layout q{ 0, 0, 0x1000, { 0 } };
+		q.segments = { { 0x00, 0x1C, 0x00 }, { 0x20, 0x360, 0x28 }, { 0x380, 0x10, 0x558 } };
+		q.interiorIsPlugin = true;
+		std::uint64_t m = 0;
+		expect(map_offset(q, 0x04, false, true, m) && m == 0x04, "queue: button count 0x04 unchanged");
+		expect(map_offset(q, 0x18, false, true, m) && m == 0x18, "queue: kinect count 0x18 unchanged");
+		expect(!map_offset(q, 0x1C, false, true, m), "queue: 1.6 padding 0x1C is a new count on 1.7: not mapped");
+		expect(map_offset(q, 0x20, false, true, m) && m == 0x28, "queue: first button event 0x20 -> 0x28");
+		expect(map_offset(q, 0x200, false, true, m) && m == 0x208, "queue: char events 0x200 -> 0x208");
+		expect(map_offset(q, 0x37F, false, true, m) && m == 0x387, "queue: last byte of the kinect events 0x37F -> 0x387");
+		expect(map_offset(q, 0x380, false, true, m) && m == 0x558, "queue: head 0x380 -> 0x558");
+		expect(map_offset(q, 0x388, false, true, m) && m == 0x560, "queue: tail 0x388 -> 0x560");
+		expect(!map_offset(q, 0x390, false, true, m), "queue: past the 1.6 object: not mapped");
+		expect(map_offset(q, 0x28, true, false, m) && m == 0x20, "queue: 1.7 plugin on 1.6, first button event 0x28 -> 0x20");
+		expect(map_offset(q, 0x560, true, false, m) && m == 0x388, "queue: 1.7 plugin on 1.6, tail 0x560 -> 0x388");
+		expect(!map_offset(q, 0x1C, true, false, m) && !map_offset(q, 0x388, true, false, m) && !map_offset(q, 0x518, true, false, m),
+			"queue: 1.7 plugin on 1.6, the new counts and pools do not exist");
+		expect(map_offset(q, 0x1C, false, false, m) && m == 0x1C && map_offset(q, 0x558, true, true, m) && m == 0x558, "queue: same layout is the identity");
+		game("queue: game has the object, reads the tail", q, false, true, 0, 0x560, -1, Rule::gameLayout, 0x560);
+		game("queue: game reads plugin event 1 (+0x10)", q, false, true, 0x50, 0x60, -1, Rule::pluginInterior, 0x68);
+		game("queue: game reads plugin char event 0", q, false, true, 0x200, 0x218, -1, Rule::pluginInterior, 0x220);
+		game("queue: pointer into the 1.6 padding", q, false, true, 0x1C, 0x1C, -1, Rule::pluginInterior, 0, false);
+		game("queue: same layout", q, true, true, 0x50, 0x60, -1, Rule::sameLayout, 0x60);
+		const GameAccess held = resolve_game(q, false, true, 0x58, 0x68, -1, true);
+		expect(held.rule == Rule::gameLayout && held.real == 0x68, "queue: game was handed the object: its own member pointer keeps the game layout");
+		const GameAccess back = resolve_game(q, true, false, 0x58, 0x68, -1);
+		expect(back.rule == Rule::pluginInterior && back.exists && back.real == 0x60, "queue: 1.7 plugin on 1.6, event 1 (+0x10) 0x68 -> 0x60");
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

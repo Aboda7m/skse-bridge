@@ -113,6 +113,21 @@ own code.
 
 ## What's new in 0.8.9 (experimental)
 
+- **Plugins with their own menus and input handlers.** A plugin class derived from `RE::MenuEventHandler` or
+  `RE::PlayerInputHandler` has its functions at the 1.6 slot numbers, while 1.7.99+ calls them two slots higher, past
+  the end of the class. Until now the bridge only reported this (`INCOMPATIBLE VTABLE`). Such a class now gets a second
+  vtable in the game's layout before the plugin creates any object. `[Compatibility] derived_vtables=0` turns it off.
+  Not yet tested in game.
+- **Input shadow: simulated key presses from 1.6 plugins reach the game again.** `BSInputEventQueue` grew in 1.7.99
+  (its event arrays moved 8 bytes, the queue head/tail moved to 0x558/0x560), so a plugin built for 1.6 that adds
+  input events wrote them where the game no longer looks. Like the Papyrus VM and player shadows, this is offered once
+  per plugin that references the queue (`"shadow_input"` in its `ShadowVM\<dll>.json`). Not yet tested in game.
+- **Plugins that read the Address Library file themselves.** Plugins built on SKSE64 with meh321's `versionlibdb.h`
+  or their own reader do not use the shared mapping CommonLibSSE-NG plugins ask for, so the bridge had nothing to
+  answer and loaded them natively; on 1.7 they stop at the new library format. Placed in `Legacy\`, such a plugin is
+  now told the game is its own runtime and, when it opens that runtime's `versionlib-*.bin`, is given the translated
+  table as a file. Works for plugins built with the static or the DLL C runtime. `[Translate] file_loader=0` turns it
+  off. Not yet tested in game; the Mover does not suggest moving these plugins yet.
 - **Hooks inside changed game functions go to the right call.** Between 1.6.1170 and 1.7.104 the code of 5,351 game
   functions changed. A plugin that hooks "ID + offset" inside one of them used to get a warning when its offset still
   landed on a call, and a refusal when it did not. The bridge now carries a table, made from both executables, of

@@ -13,6 +13,14 @@
 // instructions stay atomic; nothing is emulated. G itself is also guarded so that it reads as null until the game
 // has created its VM, exactly like the real global.
 //
+// BSInputEventQueue (0.9.1): the same mechanism for the input queue singleton (ID 407374). 1.7.99 added three event
+// pools: the event arrays moved +8 and the queue head/tail from 0x380/0x388 to 0x558/0x560, so the ranges move by
+// different amounts (shadow::Segment). CommonLib's AddButtonEvent is inline: the plugin writes its event into the
+// array and stores a pointer to that element in the queue. That pointer is a shadow address, and the game (and other
+// plugins' input handlers) read the event through it; such a pointer is mapped with the plugin's layout
+// (Rule::pluginInterior). If game code was handed the whole object on that thread since the plugin last ran, an
+// interior pointer may be the game's own and the game's layout is used.
+//
 // Limits: only pointers that come from that ID are covered. A SkyrimVM* the game passes in (hook arguments) is the
 // real object and is not translated.
 //
@@ -55,13 +63,25 @@ namespace bridge
 			std::uint64_t insertAt;
 			std::uint64_t inserted;
 			std::size_t   bytes;     // shadow span (>= object size in both layouts)
+			const shadow::Segment* segments;  // ranges that moved by different amounts; null = one insertion (insertAt/inserted)
+			std::size_t            nSegments;
+		};
+		// 1.6 offset, size, 1.7 offset. 0x1C (padding in 1.6, a new count in 1.7) belongs to no range.
+		constexpr shadow::Segment kInputSegments[] = {
+			{ 0x00, 0x1C, 0x00 },    // dirty flag and the six event counts
+			{ 0x20, 0x360, 0x28 },   // button, char, mouse, thumbstick, connect and kinect event arrays
+			{ 0x380, 0x10, 0x558 },  // queue head and tail
 		};
 		constexpr ClassDef kClasses[kShadowClassCount] = {
 			// RELOCATION_ID(514315, 400475) SkyrimVM**; two amiibo sinks at 0x180 (alloc 0x8978 -> 0x8988) [Verified]
-			{ "SkyrimVM", "SkyrimVM@@", 400475, 0x180, 0x10, 0x9000 },
+			{ "SkyrimVM", "SkyrimVM@@", 400475, 0x180, 0x10, 0x9000, nullptr, 0 },
 			// RELOCATION_ID(517014, 403521) NiPointer<PlayerCharacter>*; BSTEventSink<BSSystemEvent> at 0x2D8, everything
 			// after +8 (event sources 0x2D8/0x330/0x388 -> 0x2E0/0x338/0x390, runtime data 0x3D8 -> 0x3E0) [NG 16.9.0]
-			{ "PlayerCharacter", "PlayerCharacter@@", 403521, 0x2D8, 0x8, 0x2000 },
+			{ "PlayerCharacter", "PlayerCharacter@@", 403521, 0x2D8, 0x8, 0x2000, nullptr, 0 },
+			// RELOCATION_ID(520856, 407374) BSInputEventQueue**; three new event pools in 1.7.99. Counts 0x04-0x18 unchanged,
+			// arrays 0x20-0x37F +8, queue head/tail 0x380/0x388 -> 0x558/0x560 (size 0x390 -> 0x580) [Verified in both
+			// executables: functions 68685-68691 and the constructor 68616 / 524130; REPORT.md 6.4]
+			{ "BSInputEventQueue", "", 407374, 0, 0, 0x1000, kInputSegments, std::size(kInputSegments) },
 		};
 
 		struct Region
@@ -132,7 +152,8 @@ namespace bridge
 		};
 		thread_local Pending      t_pending;
 		thread_local int          t_lastLayout = -1;  // 0 = 1.6 layout, 1 = 1.7 layout
-		thread_local std::int64_t t_hint[kShadowClassCount] = { -1, -1 };  // plugin-passed base, per class (resolve_game)
+		thread_local std::int64_t t_hint[kShadowClassCount] = { -1, -1, -1 };  // plugin-passed base, per class (resolve_game)
+		thread_local bool         t_gameWhole[kShadowClassCount] = {};  // game code used the whole object since the plugin last ran
 
 		DWORD64* reg_ptr(CONTEXT* c, int r)
 		{
@@ -350,6 +371,7 @@ namespace bridge
 				plugin17 = mod17;
 				t_lastLayout = plugin17 ? 1 : 0;
 				t_hint[cls] = -1;  // the plugin is running again: a subobject it passed earlier is no longer in use
+				t_gameWhole[cls] = false;
 				exists = shadow::map_offset(r.layout, o, plugin17, g_game17, ro);
 			} else {
 				InterlockedIncrement64(&g_gameSide);
@@ -361,7 +383,10 @@ namespace bridge
 				}
 				plugin17 = layout == 1;
 				const auto regOff = static_cast<std::int64_t>(*reg_ptr(c, reg) - sb);
-				const auto a = shadow::resolve_game(r.layout, plugin17, g_game17, regOff, o, t_hint[cls]);
+				const auto a = shadow::resolve_game(r.layout, plugin17, g_game17, regOff, o, t_hint[cls], t_gameWhole[cls]);
+				if (regOff == 0) {
+					t_gameWhole[cls] = true;
+				}
 				rule = a.rule;
 				exists = a.exists;
 				ro = a.real;
@@ -465,7 +490,11 @@ namespace bridge
 		r.layout.insertAt = k.insertAt;
 		r.layout.inserted = k.inserted;
 		r.layout.span = k.bytes;
-		if (!rtti_exe_class_bases(k.exeName, r.layout.gameBases)) {
+		r.layout.segments.assign(k.segments, k.segments + k.nSegments);
+		r.layout.interiorIsPlugin = k.nSegments != 0;
+		if (k.nSegments) {
+			r.layout.gameBases = { 0 };  // no base subobjects: an interior pointer is judged by who computed it (resolve_game)
+		} else if (!rtti_exe_class_bases(k.exeName, r.layout.gameBases)) {
 			r.layout.gameBases = { 0 };
 			logf("[shadow] %s: RTTI of the class not found in SkyrimSE.exe; game code on interior pointers will be logged as ambiguous", k.name);
 		} else {
@@ -518,7 +547,8 @@ namespace bridge
 			logf("[shadow] NOTE: %s gets a shadow player pointer. Game code comparing it with the real player (actor == player) "
 				 "sees two different actors (D3); features that depend on that comparison can misbehave.", name.c_str());
 		}
-		logf("[shadow] %s uses the shadow(s)%s%s with the %s layout", name.c_str(), (classes & 1) ? " SkyrimVM" : "", (classes & 2) ? " PlayerCharacter" : "",
+		logf("[shadow] %s uses the shadow(s)%s%s%s with the %s layout", name.c_str(), (classes & 1) ? " SkyrimVM" : "", (classes & 2) ? " PlayerCharacter" : "",
+			(classes & 4) ? " BSInputEventQueue" : "",
 			layout17 ? "1.7" : "1.6");
 		SKB_TRACE_DO(trace::emit("shadow_attach", name,
 			trace::Fields().s("classes", std::string((classes & 1) ? "SkyrimVM" : "") + ((classes & 1) && (classes & 2) ? "," : "") + ((classes & 2) ? "PlayerCharacter" : ""))
@@ -639,6 +669,7 @@ namespace bridge
 			out.sites.insert(out.sites.end(), vm.sites.begin(), vm.sites.end());
 			out.idTables = vm.tables;
 			out.playerRefs += idscan::singleton_tables(img, 517014, 403521, 0, 0).tables;
+			out.inputQueueRefs += idscan::singleton_tables(img, 520856, 407374, 0, 0).tables;
 		}
 		out.layout = out.votes17 > out.votes16 ? 17 : (out.votes16 > out.votes17 ? 16 : 0);
 		// PlayerCharacter: singleton ID 403521 in code, and RTTI of sinks for the event sources that moved in 1.7.99.
@@ -646,6 +677,7 @@ namespace bridge
 		// RELOCATION_ID(10878, 13894)): default objects from index 188 moved in 1.7.99 (G1, detection only).
 		const std::uint8_t dob[4] = { 0x46, 0x36, 0x00, 0x00 };  // 13894
 		const std::uint8_t pid[4] = { 0x41, 0x28, 0x06, 0x00 };  // 403521
+		const std::uint8_t qid[4] = { 0x4E, 0x37, 0x06, 0x00 };  // 407374 (BSInputEventQueue singleton)
 		for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
 			if (!(sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE)) {
 				continue;
@@ -654,6 +686,9 @@ namespace bridge
 			for (std::size_t p = lo; p + 4 <= hi; ++p) {
 				if (std::memcmp(&d[p], pid, 4) == 0) {
 					out.playerRefs++;
+				}
+				if (std::memcmp(&d[p], qid, 4) == 0) {
+					out.inputQueueRefs++;
 				}
 				if (p > lo && d[p - 1] >= 0xB8 && d[p - 1] <= 0xBF && std::memcmp(&d[p], dob, 4) == 0) {  // mov r32, imm32 (small value: avoid chance matches)
 					out.defaultObjectRefs++;
