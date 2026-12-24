@@ -2,7 +2,7 @@
 
 An experimental compatibility layer for running selected legacy SKSE plugins on newer Skyrim runtimes.
 
-**Current version: 0.3.0**
+**Current version: 0.9.1** ([changelog](CHANGELOG.md))
 
 ## What is SKSE-Bridge?
 
@@ -111,7 +111,7 @@ own code.
 - **Newer plugins on an older game.** A plugin built for 1.7 on a 1.6 game, or for 1.6.1170 on 1.6.640, has the
   newer structure layouts compiled in. ID translation and the log help; the layouts still need a rebuild.
 
-## What's new in 0.8.9 (experimental)
+## What's new in 0.9.1 (experimental)
 
 - **Plugins with their own menus and input handlers.** A plugin class derived from `RE::MenuEventHandler` or
   `RE::PlayerInputHandler` has its functions at the 1.6 slot numbers, while 1.7.99+ calls them two slots higher, past
@@ -154,6 +154,8 @@ own code.
   note at most. A record is for one build of a DLL on one game version. First start after installing a plugin that
   cannot read this game's Address Library: the game still stops once with the plugin's own error; the next start
   offers the move.
+## What's new in 0.8.9 (experimental)
+
 - **Startup check for plugins in the wrong folder.** Before any other plugin runs (`SKSEPlugin_Preload`, SKSE 2.2.7 and
   later; at the start of `SKSEPlugin_Load` on older SKSE), SKSE-Bridge reads every DLL in `Data\SKSE\Plugins` and in
   `Legacy` and decides, for the running game, where each one runs. Both directions and every supported game:
