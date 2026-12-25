@@ -61,6 +61,8 @@ The input shadow is chosen per plugin and saved as `"shadow_input"` in
 
 ### Known limits
 
+Potential problems, ranked by urgency, with what to do now: [KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md).
+
 - Plugins with fixed game addresses, or that find code by byte patterns, are not supported.
 - Inside changed functions only 5-byte call/jump hooks (and removing such a call) can be moved. Other byte patches there
   are still refused, and the plugin runs without that feature.
