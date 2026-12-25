@@ -718,6 +718,20 @@ namespace bridge
 		AcquireSRWLockExclusive(&g_lock);
 		bool allow = true;
 		if (writable(newProtect)) {
+			// The page was already writable before the plugin came (another mod left it so): "put the old protection back" is
+			// then a writable one too. For a hook being moved, this call closes the write; taken for a new write, it would
+			// put the hook back at the old place.
+			const auto open = std::find_if(g_pending.begin(), g_pending.end(), [&](const Pending& x) { return x.move && x.addr == addr && x.module == module; });
+			if (open != g_pending.end()) {
+				std::uint8_t now[5];
+				std::memcpy(now, p, sizeof(now));
+				const bool closed = move_written(*open, now);
+				g_pending.erase(open);
+				if (closed) {
+					ReleaseSRWLockExclusive(&g_lock);
+					return true;
+				}
+			}
 			Pending pd{};
 			pd.addr = addr;
 			pd.size = size;
