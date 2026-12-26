@@ -95,10 +95,12 @@ Done (Wine, synthetic): see DESIGN Stage 8 "Harness". In game, with Improved Cam
    41996+0x2F4, TogglePOVHandler slot 4); HorseLookingDownFix1 now `WARNING ... short jump ... is there`.
 2. Co-save: host two plugins that use the co-save. Save, quit to desktop, reload. Log: `[cosave] save: <plugin>
    wrote N record(s)` and `[cosave] load: <plugin> got N record(s), read N` for each. Check the plugins' own data.
-   Co-save import: load a native co-save plugin (one that saves data, e.g. a counter or stored items) from
-   `Data\SKSE\Plugins`, save, quit. Move it to `Legacy\`, load that save. Log: `[cosave] import: <plugin> ... N
-   record(s)` then `[cosave] import: <plugin> got N record(s), read N`; the plugin's data is back. Save, reload:
-   now `[cosave] load: <plugin> got N record(s)` and no import line.
+   Moving a plugin (`tests/cosave_flow_test.cpp` covers the logic): use a co-save plugin that also runs natively, on a copy
+   of a save. a) Outside Legacy: store something, save, quit. b) Move it to `Legacy\`, load. Log: `[cosave] import: <plugin>
+   ... N record(s)`; the data is back. Store something else, save, quit. c) Move it back out, load. Log: `[cosave] hand-back:
+   N record(s) of '....'`; the newest data is there. Save, quit. d) Into `Legacy\` again: the data from c, not from b.
+   At startup the log must say `[cosave] hand-back to plugins moved out of Legacy: on`. Load once with Continue and once from
+   the Load menu: neither may log `no co-save file read`.
 3. Remove one of them, load and save, put it back, load: its data must come back (`kept ... record(s)` lines).
 4. Presented path: a plugin with an ini next to `Data\SKSE\Plugins\`: its settings take effect; the log line
    `module path presented to the plugin` names that path.

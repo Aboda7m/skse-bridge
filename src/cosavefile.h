@@ -47,4 +47,15 @@ namespace bridge::cosave
 
 	// The block with that unique ID, or nullptr. SKSE writes one block per plugin; the first one is taken.
 	const Block* find(const File& f, std::uint32_t uid);
+
+	// The save's name without a trailing ".ess" (any case), as SKSE's SetSaveName takes it off before it adds ".skse".
+	std::string save_name(std::string name);
+
+	// The hosted plugins' blocks inside the bridge's own block, in file order: a chunk there has the plugin's unique ID as
+	// its type and [record type (4 bytes)][data] as its data (skseproxy.cpp).
+	std::vector<Block> unwrap(const Block& bridge);
+
+	// The co-save `data` (one that parse() accepts) with `add` as further plugin blocks. They go in front of the existing
+	// ones: SKSE leaves the chunk count of a last block nobody loads behind, and plugins without data then read from it.
+	std::vector<std::uint8_t> with_blocks(const std::vector<std::uint8_t>& data, const std::vector<Block>& add);
 }

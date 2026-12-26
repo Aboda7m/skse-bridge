@@ -96,15 +96,13 @@ own code.
   bridge (hosted plugins can message each other, for example CompassNavigationOverhaul and InfinityUI), but
   plugins loaded by SKSE itself cannot reach a hosted plugin by name.
 - **Co-save.** Since 0.5.0 the bridge owns one co-save slot (`'SKBR'`) and gives each hosted plugin its own
-  sub-space in it, so several hosted plugins can save. Co-save data a hosted plugin wrote with 0.4.0 or
-  earlier (or with `cosave_multiplex=0`) was stored under that plugin's own ID and is not read by the new
-  layout; expect that plugin to start fresh once.
-- **Moving a co-save plugin into or out of `Legacy\`.** Into: when a hosted plugin has no data in the bridge's
-  slot, the bridge reads the save's `.skse` itself and hands the plugin the data it saved before it was hosted, once
-  (`[cosave] import:` in the log); the next save keeps it in the bridge's slot. Needs `messaging_fanout=1`
-  (default). Out of `Legacy\` (back to native, a native 1.7 build of the same mod) or uninstalling the bridge: the
-  plugin does not see the data it saved while hosted, and SKSE drops it at the next save. Make that move on a new
-  game, or keep a save from before it.
+  sub-space in it, so several hosted plugins can save. Data a hosted plugin wrote with 0.4.0 or earlier (or with
+  `cosave_multiplex=0`) was stored under that plugin's own ID; it is imported like data saved outside `Legacy\`.
+- **Moving a co-save plugin into or out of `Legacy\`.** Its data moves with it (0.9.1, not yet confirmed in game: keep a save
+  from before the move). Into: the bridge hands the plugin the data it saved itself (`[cosave] import:` in the log). Out of:
+  while the save loads, SKSE reads a temporary copy of the `.skse` with the plugin's data as a block of its own
+  (`[cosave] hand-back:`); the save file is not changed. Needs `cosave_multiplex=1` and `messaging_fanout=1` (defaults).
+  Uninstalling the bridge itself: SKSE drops the data of hosted plugins at the next save.
 - **Supported lineage.** Translation works for plugins whose Address Library loader the bridge can answer
   (legacy CommonLibSSE-NG). Others (commonlib-shared/libxse, Ryan's CommonLibSSE) are loaded natively: they find
   their own library for the running game, and their compiled-in structure layouts must match it.

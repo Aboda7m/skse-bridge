@@ -423,6 +423,7 @@ namespace
 		std::uint32_t           detectedGame{ 0 };
 		std::wstring            detectedGameFrom;
 		std::uint32_t           legacyRuntime{ pl::pack(1, 6, 1170) };
+		bool                    fileLoader{ true };  // [Translate] file_loader
 		bool                    force{ false };
 		std::wstring            bridgeMod;  // the mod whose SKSE-Bridge.dll the game uses
 		bool                    scanned{ false };
@@ -1723,6 +1724,7 @@ namespace
 	{
 		g.legacyRuntime = pl::pack(1, 6, 1170);
 		g.force = false;
+		g.fileLoader = true;
 		g.legacyDirOk = true;
 		const auto ex = vfs::exposed(su.ini, L"SKSE\\Plugins\\LegacyHost.ini");
 		if (ex.ambiguous) {
@@ -1740,6 +1742,7 @@ namespace
 			g.legacyRuntime = v.pack();
 		}
 		g.force = GetPrivateProfileIntW(L"Translate", L"force", 0, ini.c_str()) != 0;
+		g.fileLoader = GetPrivateProfileIntW(L"Translate", L"file_loader", 1, ini.c_str()) != 0;
 		GetPrivateProfileStringW(L"General", L"legacy_dir", L"Data\\SKSE\\Plugins\\Legacy", buf, static_cast<DWORD>(std::size(buf)), ini.c_str());
 		std::wstring dir = trim(buf);
 		std::replace(dir.begin(), dir.end(), L'/', L'\\');
@@ -1783,6 +1786,7 @@ namespace
 			const PeReport rep = inspect_pe(r.path);
 			r.sha256 = rep.sha256;
 			r.facts = facts_of(rep, file);
+			r.facts.ownReader = r.facts.ownReader && g.fileLoader;
 			r.built = build_date(rep.timeDateStamp);
 			r.stamp = rep.timeDateStamp;
 			r.fileSize = rep.fileSize;

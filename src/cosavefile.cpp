@@ -77,4 +77,71 @@ namespace bridge::cosave
 		}
 		return nullptr;
 	}
+
+	std::string save_name(std::string name)
+	{
+		const std::size_t n = name.size();
+		if (n >= 4 && name[n - 4] == '.' && (name[n - 3] | 32) == 'e' && (name[n - 2] | 32) == 's' && (name[n - 1] | 32) == 's') {
+			name.resize(n - 4);
+		}
+		return name;
+	}
+
+	std::vector<Block> unwrap(const Block& bridge)
+	{
+		std::vector<Block> out;
+		for (const auto& c : bridge.chunks) {
+			if (c.data.size() < 4) {
+				continue;
+			}
+			Block* b = nullptr;
+			for (auto& x : out) {
+				b = x.uid == c.type ? &x : b;
+			}
+			if (!b) {
+				b = &out.emplace_back();
+				b->uid = c.type;
+			}
+			Chunk inner;
+			std::memcpy(&inner.type, c.data.data(), 4);
+			inner.version = c.version;
+			inner.data.assign(c.data.begin() + 4, c.data.end());
+			b->chunks.push_back(std::move(inner));
+		}
+		return out;
+	}
+
+	std::vector<std::uint8_t> with_blocks(const std::vector<std::uint8_t>& data, const std::vector<Block>& add)
+	{
+		constexpr std::size_t kHeader = 20, kCount = 16;
+		if (data.size() < kHeader) {
+			return data;
+		}
+		std::vector<std::uint8_t> out(data.begin(), data.begin() + kHeader);
+		const auto                put = [&](std::uint32_t v) {
+			const auto* p = reinterpret_cast<const std::uint8_t*>(&v);
+			out.insert(out.end(), p, p + 4);
+		};
+		std::uint32_t count = 0;
+		std::memcpy(&count, data.data() + kCount, 4);
+		count += static_cast<std::uint32_t>(add.size());
+		std::memcpy(out.data() + kCount, &count, 4);
+		for (const auto& b : add) {
+			std::size_t length = 0;
+			for (const auto& c : b.chunks) {
+				length += 12 + c.data.size();
+			}
+			put(b.uid);
+			put(static_cast<std::uint32_t>(b.chunks.size()));
+			put(static_cast<std::uint32_t>(length));
+			for (const auto& c : b.chunks) {
+				put(c.type);
+				put(c.version);
+				put(static_cast<std::uint32_t>(c.data.size()));
+				out.insert(out.end(), c.data.begin(), c.data.end());
+			}
+		}
+		out.insert(out.end(), data.begin() + kHeader, data.end());
+		return out;
+	}
 }

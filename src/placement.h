@@ -37,6 +37,7 @@ namespace bridge::placement
 		bool        iddbShared{ false };    // "COMMONLIB_IDDB_OFFSETS_" (commonlib-shared / libxse)
 		bool        newRel{ false };        // CommonLibSSE-NG REL/IDDB.h loader: reads the 1.7 (format 5) library itself
 		bool        oldRel{ false };        // "REL/Relocation.h" in the DLL: a source-layout marker, not proof of the old loader
+		bool        ownReader{ false };     // opens versionlib-*.bin itself (pe.cpp reads_library_file); callers clear it when file_loader=0
 	};
 
 	// SKSE's own compatibility check for this game (skse64 2.3.1 PluginManager::CheckPluginCompatibility; the
@@ -58,6 +59,10 @@ namespace bridge::placement
 		std::string   why;
 	};
 	[[nodiscard]] Target target_for(const Facts& f, std::uint32_t game, std::uint32_t legacyRuntime, bool force);
+
+	// For a DLL target_for() leaves untranslated: whether the bridge can give it a translated library file instead ([Translate]
+	// file_loader). `target`: the version it was built for. Not when the DLL declares this game.
+	[[nodiscard]] Target file_target(const Facts& f, std::uint32_t game, std::uint32_t target);
 
 	enum class Advice
 	{

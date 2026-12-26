@@ -618,6 +618,14 @@ namespace bridge
 					continue;
 				}
 				const bool redirect = !code && add_redirect(m.saved, real);
+				if (!fixed && !redirect) {
+					++c.blocked;
+					line("[patch] %s: moved hook NOT written at %s: the plugin read 0x%llX at the old place as the function this call goes "
+						 "to, where the plugin keeps it was not found in its data, and no redirect could be set up for it. A hook that calls it "
+						 "would crash. The plugin feature behind this hook will not work.",
+						m.module.c_str(), at, static_cast<unsigned long long>(m.saved));
+					continue;
+				}
 				if (!poke(m.newAddr, out, 5)) {
 					++c.blocked;
 					line("[patch] %s: moved hook NOT written at %s: the page could not be made writable.", m.module.c_str(), at);

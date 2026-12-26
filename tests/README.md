@@ -7,6 +7,10 @@ clang++, any OS). They exercise the real decision code (`src/patchsite.cpp`, `sr
 
 - `patchguard_test.cpp`: instruction lengths, the ID 40445 case (byte windows of that one call site from
   SkyrimSE.exe 1.6.1170 and 1.7.104), and one case per write shape and verdict.
+- `cosave_flow_test.cpp`: saved data across game sessions, with the real `src/skseproxy.cpp` on a model of SKSE 2.3.1's save
+  and load code: moved into Legacy, out and back in, removed for a while, no data, save names with `.ess`. Also the first
+  message SKSE sends (the 0.9.1 development builds of 23-24 Dec crashed there). `tests/shim/windows.h` stands in for Windows.
+  `SKB_TEST_LOG=1` shows the bridge's log lines.
 - `sitemap_test.cpp`: the hook-site table (`src/sitemap.cpp`): decoding, the ID 40445 case (+0x282 -> +0x268), the
   five hooks of plugins whose source was read (function changed, call did not move), lookups by game address
   including the ambiguous cases, and the arithmetic of moving a 5-byte hook.

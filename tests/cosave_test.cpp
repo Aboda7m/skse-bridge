@@ -105,6 +105,22 @@ int main()
 	std::memcpy(few.data() + 24, &one, 4);
 	expect(cosave::parse(few.data(), few.size(), out, err) && out.blocks.empty() && !err.empty(), "chunk count and block length disagree: block dropped");
 
+	// Save names and the hand-back copy
+	expect(cosave::save_name("Save1.ess") == "Save1" && cosave::save_name("Save1.ESS") == "Save1" && cosave::save_name("Save1") == "Save1" &&
+			   cosave::save_name("a.essx") == "a.essx" && cosave::save_name("") == "",
+		"save name: a trailing .ess is taken off, as SKSE does");
+	const Bytes mux = file({ { skbr, { { wsw, 3, "TYPEhello" }, { 9, 1, "TYP2x" }, { wsw, 4, "TYP3" }, { 9, 1, "abc" } } } });
+	cosave::parse(mux.data(), mux.size(), out, err);
+	const auto blocks = cosave::unwrap(out.blocks.at(0));
+	expect(blocks.size() == 2 && blocks[0].uid == wsw && blocks[0].chunks.size() == 2 && blocks[1].uid == 9 && blocks[1].chunks.size() == 1,
+		"unwrap: one block per hosted plugin; a chunk too short for a record type is skipped");
+	const Bytes both = cosave::with_blocks(mux, blocks);
+	cosave::File again;
+	expect(cosave::parse(both.data(), both.size(), again, err) && err.empty() && again.blocks.size() == 3 && again.blocks[2].uid == skbr &&
+			   again.blocks[0].uid == wsw && again.blocks[0].chunks[0].version == 3 && again.blocks[0].chunks[0].data.size() == 5 &&
+			   again.blocks[2].chunks.size() == 4,
+		"with_blocks: new blocks first, the original ones unchanged behind them, plugin count correct");
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

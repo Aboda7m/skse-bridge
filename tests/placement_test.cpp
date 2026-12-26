@@ -318,6 +318,34 @@ int main()
 	}
 
 	expect(ver_str(k17104) == "1.7.104.0" && ver_short(k640) == "1.6.640", "ver   formatting");
+	// ---- plugins that read versionlib-*.bin themselves ([Translate] file_loader) ----
+	{
+		Facts own = plugin();  // skse64-style: Address Library flag, no CommonLib mapping
+		own.versionIndependence = 1;
+		own.versionIndependenceEx = 1;
+		own.timeDateStamp = k2024;
+		own.ownReader = true;
+		const Result refused = decide(own, k17104, k1170, false, false, 0, Loader::unknown, {});
+		expect(refused.advice == Advice::toLegacy && refused.strong && refused.target.target == k1170, "own reader refused by SKSE: move to Legacy");
+		own.timeDateStamp = k2026;
+		expect(decide(own, k17104, k1170, false, false, 0, Loader::unknown, {}).advice == Advice::ok, "own reader SKSE loads, nothing seen: leave it");
+		Observed failed;
+		failed.kind = Observed::Kind::message;
+		failed.addressLibraryError = true;
+		failed.text = "x.dll: could not load the address library";
+		const Result f = decide(own, k17104, k1170, false, false, 0, Loader::unknown, failed);
+		expect(f.advice == Advice::toLegacy && f.strong && f.text.find("needs a build") == std::string::npos, "own reader that failed on this game: move to Legacy");
+		Observed ran;
+		ran.kind = Observed::Kind::ran;
+		expect(decide(own, k17104, k1170, false, false, 0, Loader::unknown, ran).advice == Advice::ok, "own reader that ran on this game: leave it");
+		expect(place(own, k17104, k1170, true).advice == Advice::ok, "own reader in Legacy: stays");
+		own.ownReader = false;  // file_loader=0
+		expect(decide(own, k17104, k1170, false, false, 0, Loader::unknown, failed).advice == Advice::unsupported, "same plugin with file_loader=0: unsupported");
+		Facts decl = v5();
+		decl.ownReader = true;
+		expect(!file_target(decl, k17104, k1170).translate && !file_target(only_for(k17104), k17104, k1170).translate, "a DLL that declares this game is never given a translated file");
+	}
+
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;
 }

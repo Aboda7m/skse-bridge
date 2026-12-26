@@ -256,6 +256,18 @@ namespace bridge
 		return r;
 	}
 
+	// The DLL reads the Address Library file itself: it names the file, has neither CommonLib mapping name, and
+	// imports a file-open function the interposer watches. Positive evidence only; anything else is left as it was.
+	bool reads_library_file(const PeReport& rep)
+	{
+		static const char* const kOpen[] = { "CreateFileW", "CreateFileA", "fopen", "_wfopen", "fopen_s", "_wfopen_s", "_fsopen", "_wfsopen",
+			"?_Fiopen@std@@YAPEAU_iobuf@@PEBDHH@Z", "?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z" };
+		if (!rep.strVersionlib || rep.strOffsetsMap || rep.strIddbShared) {
+			return false;
+		}
+		return std::any_of(std::begin(kOpen), std::end(kOpen), [&](const char* fn) { return rep.imports_fn(fn); });
+	}
+
 	placement::Facts facts_of(const PeReport& r, std::wstring_view file)
 	{
 		placement::Facts f;
@@ -286,6 +298,7 @@ namespace bridge
 		f.iddbShared = r.strIddbShared;
 		f.newRel = r.strNewRel;
 		f.oldRel = r.strOldRel;
+		f.ownReader = reads_library_file(r);
 		return f;
 	}
 

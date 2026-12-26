@@ -284,7 +284,9 @@ namespace bridge
 				// Advice only on certain grounds (placement::decide): SKSE's own rule, or what this exact file did on this game
 				// when SKSE loaded it (observe.cpp records it). The DLL's loader is not analysed here.
 				const auto rec = evidence::lookup(seen, narrow(f), rep.timeDateStamp, rep.fileSize, game);
-				it.res = placement::decide(facts_of(rep, f), game, p.legacyRuntime.pack(), it.inLegacy, p.force, p.skseVersion, placement::Loader::unknown,
+				auto facts = facts_of(rep, f);
+				facts.ownReader = facts.ownReader && p.fileLoader;
+				it.res = placement::decide(facts, game, p.legacyRuntime.pack(), it.inLegacy, p.force, p.skseVersion, placement::Loader::unknown,
 					evidence::observed(rec));
 				if (rec.kind != evidence::Kind::none) {
 					logf("placement: %s%s seen on %s: %s%s", it.inLegacy ? "Legacy\\" : "", narrow(f).c_str(), evidence::date(rec.when).c_str(),

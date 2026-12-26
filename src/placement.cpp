@@ -139,6 +139,20 @@ namespace bridge::placement
 		return t;
 	}
 
+	Target file_target(const Facts& f, std::uint32_t game, std::uint32_t target)
+	{
+		Target        t;
+		std::uint16_t g[4];
+		unpack(game, g);
+		t.target = target;
+		if (f.ownReader && target != game && !(f.hasVersion && (reads_own_v5_library(f.versionIndependence, f.versionIndependenceEx, g) || lists(f, game)))) {
+			t.translate = true;
+			t.why = "reads the Address Library file itself (names versionlib-*.bin, no CommonLib mapping): given a translated file for " +
+			        ver_str(target) + " (file_loader)";
+		}
+		return t;
+	}
+
 	Result place(const Facts& f, std::uint32_t game, std::uint32_t legacyRuntime, bool inLegacy, bool force, std::uint32_t skseVersion)
 	{
 		Result r;
@@ -166,6 +180,11 @@ namespace bridge::placement
 
 		const SkseCheck s = skse_check(f, game, skseVersion);
 		r.target = target_for(f, game, legacyRuntime, force);
+		if (!r.target.translate) {
+			if (const Target t = file_target(f, game, r.target.target == game ? legacyRuntime : r.target.target); t.translate) {
+				r.target = t;
+			}
+		}
 		r.skseLoads = s.loads;
 		const bool declaresGame = (game17(game) && (f.versionIndependence & kAddressLibrary) && (f.versionIndependenceEx & kV5)) ||
 		                          (!independent(f) && lists(f, game));

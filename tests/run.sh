@@ -21,6 +21,10 @@ ${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -o "$here/build/remap_test" "$h
 python3 -B "$here/real_remaps.py" "$here/build/remap_test"
 ${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -o "$here/build/cosave_test" "$here/cosave_test.cpp" "$here/../src/cosavefile.cpp"
 "$here/build/cosave_test"
+# Co-save data across sessions (into, out of and back into Legacy): the real skseproxy.cpp on a model of SKSE's save/load code.
+${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -I"$here/shim" -o "$here/build/cosave_flow_test" "$here/cosave_flow_test.cpp" "$here/../src/skseproxy.cpp" "$here/../src/cosavefile.cpp"
+mkdir -p "$here/build/cosave_flow"
+"$here/build/cosave_flow_test" "$here/build/cosave_flow"
 ${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -o "$here/build/loadrules_test" "$here/loadrules_test.cpp" "$here/../src/loadrules.cpp"
 "$here/build/loadrules_test"
 ${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -o "$here/build/idscan_test" "$here/idscan_test.cpp" "$here/../src/idscan.cpp" "$here/../src/insnlen.cpp"

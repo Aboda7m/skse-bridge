@@ -205,6 +205,7 @@ namespace bridge
 			exe_product_version(p.game);
 			p.legacyRuntime = c.spoof;
 			p.force = c.force;
+			p.fileLoader = c.translate && c.fileLoader && c.idTable;
 			p.skseVersion = skse->skseVersion;
 			p.phase = phase;
 			placement_check(p);
@@ -659,18 +660,6 @@ namespace bridge
 			return mapping_from_bytes(t.data(), bytes);
 		}
 
-		// The DLL reads the Address Library file itself: it names the file, has neither CommonLib mapping name, and
-		// imports a file-open function the interposer watches. Positive evidence only; anything else is left as it was.
-		bool reads_library_file(const PeReport& rep)
-		{
-			static const char* const kOpen[] = { "CreateFileW", "CreateFileA", "fopen", "_wfopen", "fopen_s", "_wfopen_s", "_fsopen", "_wfsopen",
-				"?_Fiopen@std@@YAPEAU_iobuf@@PEBDHH@Z", "?_Fiopen@std@@YAPEAU_iobuf@@PEB_WHH@Z" };
-			if (!rep.strVersionlib || rep.strOffsetsMap || rep.strIddbShared) {
-				return false;
-			}
-			return std::any_of(std::begin(kOpen), std::end(kOpen), [&](const char* fn) { return rep.imports_fn(fn); });
-		}
-
 		// %TEMP%\SKSE-Bridge\<plugin>.<library name>: rewritten at every start, opened only by that plugin. Empty on failure.
 		std::wstring write_lib_file(const std::wstring& stem, const std::string& name, const std::vector<std::uint8_t>& bytes)
 		{
@@ -799,20 +788,15 @@ namespace bridge
 			// format. It can be given the same translated table as a file (libfile.h). Target: the version it declares or
 			// [Targets] names, else legacy_runtime. Not when it declares this game, declares V5, or [Targets] says native.
 			bool fileLoader = false;
-			if (c.translate && c.fileLoader && c.idTable && pf.ok && !plan.translate && !ownV5 && reads_library_file(rep)) {
-				const auto         f = facts_of(rep, file);
+			if (c.translate && c.fileLoader && c.idTable && pf.ok && !plan.translate && !ownV5) {
 				const std::wstring over = ini_string(c.ini, L"Targets", file.c_str(), L"");
 				Version            named{};
-				bool               keep = iequals(over, L"native") || (!over.empty() && Version::parse(over, named) && named == pf.real);
-				for (const std::uint32_t v : f.compatibleVersions) {
-					keep = keep || (f.hasVersion && v && v == pf.real.pack());
-				}
-				const Version want = plan.target == pf.real ? c.spoof : plan.target;
-				if (!keep && !(want == pf.real)) {
-					plan.target = want;
+				const bool         keep = iequals(over, L"native") || (!over.empty() && Version::parse(over, named) && named == pf.real);
+				const auto         t = placement::file_target(facts_of(rep, file), pf.real.pack(), (plan.target == pf.real ? c.spoof : plan.target).pack());
+				if (!keep && t.translate) {
+					plan.target = Version::unpack(t.target);
 					plan.translate = true;
-					plan.why = "reads the Address Library file itself (names versionlib-*.bin, no CommonLib mapping): given a translated file for " +
-							   want.str('.') + " (file_loader)";
+					plan.why = t.why;
 					fileLoader = true;
 				}
 			}

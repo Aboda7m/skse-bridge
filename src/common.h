@@ -128,6 +128,7 @@ namespace bridge
 		Version       game{};
 		Version       legacyRuntime{};
 		bool          force{ false };
+		bool          fileLoader{ true };  // [Translate] file_loader
 		std::uint32_t skseVersion{ 0 };
 		const char*   phase{ "" };
 	};
@@ -176,6 +177,8 @@ namespace bridge
 	};
 
 	PeReport inspect_pe(const std::wstring& path);
+	// Opens versionlib-*.bin itself and asks for no CommonLib mapping: can be given a translated file ([Translate] file_loader).
+	bool reads_library_file(const PeReport& r);
 	// The facts placement.h decides on, from a report. `file` is the DLL's file name (SKSE-Bridge.dll is recognised).
 	placement::Facts facts_of(const PeReport& r, std::wstring_view file);
 	// IDs from `candidates` that the DLL file's code loads as a 32-bit immediate in the shapes CommonLib emits for an
@@ -347,6 +350,7 @@ namespace bridge
 
 	InterposeResult install_interposer(HMODULE legacy, const std::wstring& name, const InterposeConfig& cfg);
 	bool            imports_bound(HMODULE mod);
+	int             patch_import(HMODULE mod, const char* fn, void* hook);  // every import of `fn` by name; returns slots patched
 	unsigned        interpose_lib_opens(const std::string& module);  // times the module was handed its libFile
 
 	// ---- patchaudit.cpp : what hosted plugins write into SkyrimSE.exe, and the patch guard ----

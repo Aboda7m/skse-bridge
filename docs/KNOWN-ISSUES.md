@@ -9,27 +9,31 @@ if it causes trouble.
 
 | # | Urgency | Issue | Who is affected | Fix |
 |---|---|---|---|---|
-| 1 | High | [Moving a plugin out of `Legacy\` loses what it saved while hosted](#1-moving-a-plugin-out-of-legacy-loses-its-saved-data) | Plugins that store data in the save | Planned next |
+| 1 | Medium-high | [Moving a plugin into or out of `Legacy\`: not yet tested in game](#1-moving-a-plugin-into-or-out-of-legacy-not-yet-tested-in-game) | Plugins that store data in the save | Testing |
 | 2 | Medium-high | [A wrongly matched ID can call the wrong function](#2-a-wrongly-matched-id-can-call-the-wrong-function) | Plugins using one of the 720 matched IDs | Mitigation available |
 | 3 | Medium | [A moved hook may be left out](#3-a-moved-hook-may-be-left-out) | 1.6.1170 plugins with hooks inside changed functions | Needs a real case |
 | 4 | Medium | [Plugins that read the library file themselves may not be recognised](#4-plugins-that-read-the-library-file-themselves-may-not-be-recognised) | SKSE64-style plugins with their own reader | Needs a real case |
 | 5 | Medium | [Input shadow: cost per frame and one edge case](#5-input-shadow-cost-per-frame-and-one-edge-case) | Plugins that simulate input | Open |
 | 6 | Medium | [Own menus and input handlers: edge cases](#6-own-menus-and-input-handlers-edge-cases) | Plugins with their own menu or handler classes | Open |
-| 7 | Medium | [Moving a plugin into `Legacy\`: first real-save test pending](#7-moving-a-plugin-into-legacy-first-real-save-test-pending) | Plugins that store data in the save | Testing |
+| 7 | Medium | [A plugin that emptied its data may get old data back](#7-a-plugin-that-emptied-its-data-may-get-old-data-back) | Plugins moved out of `Legacy\` that then store nothing | Open |
 | 8 | Low | [Default objects from index 188 are shifted](#8-default-objects-from-index-188-are-shifted) | Plugins that read default forms by index | Not planned |
 | 9 | Low | [A plugin that cannot read the 1.7 library stops the game once](#9-a-plugin-that-cannot-read-the-17-library-stops-the-game-once) | Plugins in the wrong folder | By design |
-| 10 | Low | [The Mover does not suggest plugins that read the library file themselves](#10-the-mover-does-not-suggest-plugins-that-read-the-library-file-themselves) | Same as 4 | After 4 |
+| 10 | Low | [Advice to move plugins that read the library file themselves is new](#10-advice-to-move-plugins-that-read-the-library-file-themselves-is-new) | Same as 4 | Testing |
 | 11 | Low | [The Mover lost some list features](#11-the-mover-lost-some-list-features) | Mover users | Open |
-| 12 | Low | [Plugins loaded by SKSE cannot message a hosted plugin by name](#12-plugins-loaded-by-skse-cannot-message-a-hosted-plugin-by-name) | Plugin pairs split between the two folders | Not planned |
+| 12 | Low | [Plugins inside and outside `Legacy\` cannot message each other by name](#12-plugins-inside-and-outside-legacy-cannot-message-each-other-by-name) | Plugin pairs split between the two folders | Not planned |
 
 ---
 
-### 1. Moving a plugin out of `Legacy\` loses its saved data
-- **What you see:** after moving a plugin from `Legacy\` back to `Data\SKSE\Plugins` (for example when its author
-  releases a 1.7 version), it starts as if it had never been used in that save.
-- **Why:** while hosted, its data is stored inside the bridge's own save block. A plugin loaded by SKSE never looks there.
-- **Now:** make that move on a new game, or keep a save from before it.
-- **Fix:** planned next. The bridge will hand the data back once, the first time the plugin runs natively.
+### 1. Moving a plugin into or out of `Legacy\`: not yet tested in game
+- **What should happen:** the plugin keeps what it stored in the save, in both directions. If a save holds both an older
+  copy from `Legacy\` and data the plugin saved itself later, the later data is used.
+- **How:** into `Legacy\`, the bridge gives the plugin the data it saved itself. Out of `Legacy\`, the bridge gives SKSE a
+  temporary copy of the save's `.skse` file with the plugin's data where SKSE looks for it. Your save file is not changed
+  by loading it.
+- **Tested so far:** on a model of SKSE's save and load code, not in the game.
+- **Now:** keep a save from before the move. Look for `[cosave] import:` (into) or `[cosave] hand-back:` (out of) in the log.
+- **Needs:** SKSE-Bridge must stay installed, with `cosave_multiplex=1` and `messaging_fanout=1` (both default). If you
+  uninstall the bridge, data stored by hosted plugins is dropped at the next save.
 
 ### 2. A wrongly matched ID can call the wrong function
 - **What you see:** a feature of the plugin misbehaves or the game crashes, without the usual clear "missing ID" line.
@@ -41,8 +45,8 @@ if it causes trouble.
 ### 3. A moved hook may be left out
 - **What you see:** `moved hook NOT written` in the log, and that plugin feature does not work. The game itself is fine.
 - **Why:** the plugin remembered "the function this call went to" at the old place, which is wrong on 1.7. The bridge
-  corrects that value in the plugin's data. If the plugin keeps it somewhere the bridge cannot find, the hook is left
-  out rather than risk calling the wrong function.
+  corrects that value in the plugin's data, or redirects calls to it. If neither is possible, the hook is left out rather
+  than risk calling the wrong function or crashing.
 - **Now:** nothing to do; report the plugin with the log.
 
 ### 4. Plugins that read the library file themselves may not be recognised
@@ -63,16 +67,17 @@ if it causes trouble.
 
 ### 6. Own menus and input handlers: edge cases
 - A plugin function that ends by jumping straight into another of its own handler functions can reach the wrong one.
-- If every handler class in a plugin has eight or more functions, the bridge cannot tell which layout it was built
+- If every menu class in a plugin has eight or more functions (input handler classes: seven or more), the bridge cannot tell which layout it was built
   with and leaves it alone (logged).
 - If the bridge could not prepare the plugin before it started, objects it already created keep the old layout (logged
   as a note).
 - **Now:** `[Compatibility] derived_vtables=0` turns this off; the class is then only reported, as in 0.9.0.
 
-### 7. Moving a plugin into `Legacy\`: first real-save test pending
-- 0.9.1 reads the save's `.skse` file to give a newly hosted plugin the data it saved before. This has been tested on
-  built test files only.
-- **Now:** try it on a copy of your save. Look for `[cosave] import:` in the log.
+### 7. A plugin that emptied its data may get old data back
+- After a move out of `Legacy\`, the bridge keeps its copy of the plugin's data until the plugin has saved data of its own.
+  A plugin that then stores nothing at all looks the same as a plugin that is not installed, so it is given the old data
+  again at the next load.
+- **Now:** rare. If it happens, let the plugin store something once and save.
 
 ### 8. Default objects from index 188 are shifted
 - 1.7.99 inserted default objects at index 188 (+1) and 264 (+5). A plugin that reads default keywords or forms by
@@ -82,16 +87,18 @@ if it causes trouble.
 - The bridge suggests moving a plugin only after it has seen a real failure. So the first start after installing such
   a plugin still stops with the plugin's own Address Library error. The next start names it and offers the move.
 
-### 10. The Mover does not suggest plugins that read the library file themselves
-- Place them in `Legacy\` by hand for now.
+### 10. Advice to move plugins that read the library file themselves is new
+- When SKSE refuses such a plugin, or it stopped the game with an Address Library error, the bridge and the Mover now suggest
+  `Legacy\`. Before, they said it needed a new build. Whether it then works is issue 4.
 
 ### 11. The Mover lost some list features
 - Column resizing, collapsible groups, selecting part of the text in the details and log panes (use **Copy log**),
   screen-reader support for the plugin list, and row tooltips.
 
-### 12. Plugins loaded by SKSE cannot message a hosted plugin by name
-- Hosted plugins share the bridge's SKSE identity. Hosted plugins can message each other; a plugin outside `Legacy\`
-  cannot reach one inside by its name. Keep plugins that talk to each other in the same folder.
+### 12. Plugins inside and outside `Legacy\` cannot message each other by name
+- Hosted plugins share the bridge's SKSE identity. Hosted plugins can message each other. A plugin outside `Legacy\` cannot
+  send to a hosted one by name, and cannot listen to one by name either: SKSE does not know that name.
+- **Now:** keep plugins that talk to each other in the same folder.
 
 ---
 

@@ -615,6 +615,8 @@ namespace bridge
 		}
 	}
 
+	int patch_import(HMODULE mod, const char* fn, void* hook) { return patch_iat(mod, fn, hook); }
+
 	unsigned interpose_lib_opens(const std::string& module)
 	{
 		AcquireSRWLockShared(&g_lock);
