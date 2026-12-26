@@ -15,6 +15,9 @@ using HMODULE = void*;
 using LPCSTR = const char*;
 using LPCWSTR = const wchar_t*;
 using LPSECURITY_ATTRIBUTES = void*;
+using LPVOID = void*;
+using LPDWORD = DWORD*;
+using LPOVERLAPPED = void*;
 struct SRWLOCK { int unused; };
 union LARGE_INTEGER { long long QuadPart; };
 struct IMAGE_DOS_HEADER { char unused[60]; int e_lfanew; };
@@ -30,6 +33,7 @@ struct IMAGE_NT_HEADERS64 { struct { DWORD SizeOfImage; } OptionalHeader; };
 #define CREATE_ALWAYS 2u
 #define OPEN_EXISTING 3u
 #define FILE_BEGIN 0u
+#define FILE_CURRENT 1u
 #define FILE_ATTRIBUTE_TEMPORARY 0x100u
 #define FILE_FLAG_DELETE_ON_CLOSE 0x4000000u
 #define INVALID_SET_FILE_POINTER 0xFFFFFFFFu
@@ -79,7 +83,10 @@ inline BOOL CreateDirectoryW(LPCWSTR, void*) { return 1; }
 inline HANDLE CreateFileA(LPCSTR p, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD how, DWORD, HANDLE) { return shim_open(p, how); }
 inline HANDLE CreateFileW(LPCWSTR p, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD how, DWORD, HANDLE) { return shim_open(p, how); }
 inline BOOL CloseHandle(HANDLE h) { return std::fclose(shim_file(h)) == 0; }
-inline DWORD SetFilePointer(HANDLE h, long at, void*, DWORD) { return std::fseek(shim_file(h), at, SEEK_SET) ? INVALID_SET_FILE_POINTER : static_cast<DWORD>(at); }
+inline DWORD SetFilePointer(HANDLE h, long at, void*, DWORD from)
+{
+	return std::fseek(shim_file(h), at, from == FILE_CURRENT ? SEEK_CUR : SEEK_SET) ? INVALID_SET_FILE_POINTER : static_cast<DWORD>(std::ftell(shim_file(h)));
+}
 inline BOOL GetFileSizeEx(HANDLE h, LARGE_INTEGER* s)
 {
 	std::fseek(shim_file(h), 0, SEEK_END);

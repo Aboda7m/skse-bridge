@@ -189,8 +189,8 @@ The engine's default-object table gained entries in the middle:
 | 264–268 | `Help - Motion - Attack/Block`, `Help - Motion - Bow Aiming`, `Help - Motion - Magic Aiming`, `Help - Motion - Lockpicking`, `Help - Amiibo` |
 
 Every index from 188 moved by 1, and every index from 263 by 6. **Confirmed** (engine name table); the same mapping is in
-CommonLibSSE-NG `BGSDefaultObjectManager.cpp`. CommonLib gives the total as 364 → 372; two of the eight new entries
-were not located here.
+CommonLibSSE-NG `BGSDefaultObjectManager.cpp`. The total is 366 in 1.6.1170 and 372 in 1.7.104 (from
+the constructor), so these are all the new entries.
 
 Example: index 189 is `Keyword - Type Armor` on 1.6.1170 and `Keyword - Type Ammo` on 1.7.104. A plugin built against
 1.6 headers that asks for the armor-type keyword gets the ammo keyword. Nothing crashes; item filters, sorting and

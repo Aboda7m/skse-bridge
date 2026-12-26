@@ -381,6 +381,12 @@ namespace bridge
 	void vt_adapt_refresh();                 // before messages reach hosted plugins: copy slots they have not written from the game
 	void vt_adapt_sync_all(const char* when);  // catch writes not followed by a VirtualProtect, and report
 
+	// ---- defobj_win.cpp : the default object table in the plugin's layout (defobj.h) ----
+	constexpr std::uint64_t kDefaultObjectsId = 13894;  // BGSDefaultObjectManager::GetSingleton in every 1.6 / 1.7 library
+	// What that ID is to be for a plugin built for `plugin`; 0 = leave it (same table, or not possible).
+	std::uint64_t default_objects_offset(const Version& plugin, const Version& game, const std::vector<IdEntry>& gameLib);
+	void          default_objects_sync();  // around SKSE messages: copies in use take over the game's changes, and the reverse
+
 	// ---- vmshadow.cpp : EXPERIMENTAL shadow objects (layout translation for classes that grew in 1.7.99) ----
 	enum ShadowClass : int
 	{

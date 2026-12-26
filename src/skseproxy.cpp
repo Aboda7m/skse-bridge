@@ -35,7 +35,9 @@
 //   out of Legacy\: SKSE reads the file through its CreateFileA import. While a save loads, the bridge answers that call for
 //                  the save's .skse with a temporary copy in which the records of plugins that are not hosted are ordinary
 //                  plugin blocks ("hand-back"); SKSE passes each to the plugin that claims the ID. The save itself is not
-//                  changed. The bridge cannot see who claimed one, so it keeps the records until a native block appears.
+//                  changed. SKSE skips a block nobody claims and calls the plugin that claims it, which then reads it: the
+//                  bridge sees those reads (SKSE's ReadFile import) and drops its own records once the save has loaded.
+//                  Records nobody read are kept.
 // The bridge therefore always owns its slot, also when no hosted plugin uses the co-save: SKSE would drop the block.
 // SKSE 2.3.1 (Serialization.cpp HandleLoadGlobalData) calls every load callback when a co-save exists, with no records
 // when the plugin has no block; hosted plugins get the same. Needs messaging fan-out (kPreLoadGame gives the save name).
@@ -229,6 +231,7 @@ namespace bridge
 			}
 			ReleaseSRWLockShared(&g_lock);
 
+			default_objects_sync();
 			vt_adapt_refresh();  // adapted vtable copies: pick up hooks other plugins installed since
 			for (const auto& [cb, idx] : targets) {
 				AcquireSRWLockExclusive(&g_lock);
@@ -252,6 +255,7 @@ namespace bridge
 				});
 				cb(msg);  // no exception filter: a crash here must stay a crash (the fault log records it)
 			}
+			default_objects_sync();  // entries a handler wrote
 			patch_audit_settle();  // every handler has returned: hooks queued for a moved call site go in now
 			if (from == "skse" && msg->type == 8) {  // kDataLoaded: most plugins have installed their hooks by now
 				observe_ran();  // every plugin SKSE loaded directly got through startup
@@ -444,6 +448,9 @@ namespace bridge
 		bool                      g_fileTried = false;
 		bool                      g_loadRan = false;   // SKSE called the bridge's load callback
 		bool                      g_openWatched = false;  // SKSE's CreateFileA import goes through the bridge
+		HANDLE                    g_copy = INVALID_HANDLE_VALUE;  // the temporary copy SKSE is reading
+		std::vector<cosave::Range> g_handed;                      // the blocks handed back in it
+		std::vector<std::uint32_t> g_taken;                       // those a plugin has read
 
 		using WriteRecordFn = bool (*)(std::uint32_t, std::uint32_t, const void*, std::uint32_t);
 		using GetNextFn = bool (*)(std::uint32_t*, std::uint32_t*, std::uint32_t*);
@@ -679,11 +686,12 @@ namespace bridge
 			for (auto& b : cosave::unwrap(*mine)) {
 				if (b.uid && b.uid != kMuxUid && !claimed(b.uid) && !native_block(b.uid)) {
 					logf("[cosave] hand-back: %zu record(s) of %s, which is not in Legacy now, are given to SKSE. A plugin with that ID loaded "
-						 "from Data\\SKSE\\Plugins gets them; the bridge keeps its copy until that plugin has saved.",
+						 "from Data\\SKSE\\Plugins gets them.",
 						b.chunks.size(), fourcc(b.uid).c_str());
 					out.push_back(std::move(b));
 				}
 			}
+			g_handed = cosave::added_ranges(out);
 			return out.empty() ? std::vector<std::uint8_t>{} : cosave::with_blocks(bytes, out);
 		}
 
@@ -718,6 +726,20 @@ namespace bridge
 			return h;
 		}
 
+		// SKSE's ReadFile import. A read inside a handed-back block means its plugin is there and was called to load.
+		BOOL WINAPI Hook_SkseReadFile(HANDLE file, LPVOID buf, DWORD len, LPDWORD got, LPOVERLAPPED ov)
+		{
+			if (file == g_copy && file != INVALID_HANDLE_VALUE && !ov) {
+				const std::size_t at = SetFilePointer(file, 0, nullptr, FILE_CURRENT);
+				for (const auto& r : g_handed) {
+					if (at >= r.begin && at < r.end && std::find(g_taken.begin(), g_taken.end(), r.uid) == g_taken.end()) {
+						g_taken.push_back(r.uid);
+					}
+				}
+			}
+			return ::ReadFile(file, buf, len, got, ov);
+		}
+
 		// SKSE's CreateFileA import. Only the read of the .skse of the save now loading is looked at.
 		HANDLE WINAPI Hook_SkseCreateFileA(LPCSTR file, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD how, DWORD flags, HANDLE tmpl)
 		{
@@ -740,6 +762,7 @@ namespace bridge
 						const HANDLE h = open_copy(copy);
 						if (h != INVALID_HANDLE_VALUE) {
 							CloseHandle(real);
+							g_copy = h;
 							return h;
 						}
 						logf("[cosave] hand-back: the temporary copy could not be written (GetLastError=%lu); nothing handed back, the records are kept",
@@ -851,6 +874,9 @@ namespace bridge
 			g_saveName.clear();
 			g_file = {};
 			g_fileRead = g_fileWhole = g_fileTried = g_loadRan = false;
+			g_copy = INVALID_HANDLE_VALUE;
+			g_handed.clear();
+			g_taken.clear();
 		}
 
 		void cosave_pre_load(const char* name, std::uint32_t len)
@@ -871,6 +897,13 @@ namespace bridge
 						import_native(i, *b);
 					}
 				}
+			}
+			if (loaded && !g_taken.empty()) {
+				const auto taken = [](const Rec& r) { return std::find(g_taken.begin(), g_taken.end(), r.uid) != g_taken.end(); };
+				const auto end = std::remove_if(g_orphans.begin(), g_orphans.end(), taken);
+				logf("[cosave] hand-back: %zu plugin(s) took their data over; the bridge no longer keeps those %zu record(s)", g_taken.size(),
+					static_cast<std::size_t>(g_orphans.end() - end));
+				g_orphans.erase(end, g_orphans.end());
 			}
 			cosave_reset();
 		}
@@ -1016,6 +1049,9 @@ namespace bridge
 				HMODULE self = nullptr;
 				GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(g_realQuery), &self);
 				g_openWatched = self && patch_import(self, "CreateFileA", reinterpret_cast<void*>(&Hook_SkseCreateFileA)) > 0;
+				if (g_openWatched && patch_import(self, "ReadFile", reinterpret_cast<void*>(&Hook_SkseReadFile)) == 0) {
+					logf("[cosave] SKSE's file reads were not found: handed-back data is kept until the plugin has saved its own");
+				}
 				logf("[cosave] hand-back to plugins moved out of Legacy: %s", g_openWatched ? "on" : "off (SKSE's file open was not found); their data stays in the bridge's block");
 			}
 		}

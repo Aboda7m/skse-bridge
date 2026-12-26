@@ -144,4 +144,19 @@ namespace bridge::cosave
 		out.insert(out.end(), data.begin() + kHeader, data.end());
 		return out;
 	}
+
+	std::vector<Range> added_ranges(const std::vector<Block>& add)
+	{
+		std::vector<Range> out;
+		std::size_t        at = 20;
+		for (const auto& b : add) {
+			Range r{ b.uid, at + 12, at + 12 };
+			for (const auto& c : b.chunks) {
+				r.end += 12 + c.data.size();
+			}
+			at = r.end;
+			out.push_back(r);
+		}
+		return out;
+	}
 }

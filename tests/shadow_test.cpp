@@ -173,6 +173,23 @@ int main()
 		game("queue: same layout", q, true, true, 0x50, 0x60, -1, Rule::sameLayout, 0x60);
 		const GameAccess held = resolve_game(q, false, true, 0x58, 0x68, -1, true);
 		expect(held.rule == Rule::gameLayout && held.real == 0x68, "queue: game was handed the object: its own member pointer keeps the game layout");
+		q.arrays = { { 0x20, 0x30, 10, 0x28 }, { 0x200, 0x20, 5, 0x208 }, { 0x2A0, 0x30, 1, 0x2A8 }, { 0x2D0, 0x30, 2, 0x2D8 }, { 0x330, 0x20, 1, 0x338 }, { 0x350, 0x30, 1, 0x358 } };
+		int wrongPlugin = 0, wrongGame = 0;
+		for (const Array& a : q.arrays) {
+			for (std::uint64_t e = 0; e < a.count; ++e) {
+				const std::uint64_t p = a.from16 + e * a.stride, g = a.to17 + e * a.stride;
+				const GameAccess    rp = resolve_game(q, false, true, static_cast<std::int64_t>(p), p + 0x10, -1, true);
+				const GameAccess    rg = resolve_game(q, false, true, static_cast<std::int64_t>(g), g + 0x10, -1, true);
+				wrongPlugin += rp.rule != Rule::pluginInterior || rp.real != g + 0x10;
+				wrongGame += rg.rule != Rule::gameLayout || rg.real != g + 0x10;
+			}
+		}
+		expect(wrongPlugin == 0, "queue: game holds the object and follows the plugin's pointer to any of the 20 events: the plugin's layout");
+		expect(wrongGame == 0, "queue: ... and its own pointer to any of them: the game's layout");
+		expect(resolve_game(q, false, true, 0x20, 0x20, -1, true, true).rule == Rule::gameLayout, "queue: ... a write at +0x20 is the 1.7 event count there");
+		expect(resolve_game(q, false, true, 0x20, 0x20, -1, false, true).rule == Rule::pluginInterior, "queue: without the object, +0x20 is the plugin's first event");
+		const GameAccess rev = resolve_game(q, true, false, 0x58, 0x68, -1, true);
+		expect(rev.rule == Rule::pluginInterior && rev.real == 0x60, "queue: 1.7 plugin on 1.6, held object, plugin event 1");
 		const GameAccess back = resolve_game(q, true, false, 0x58, 0x68, -1);
 		expect(back.rule == Rule::pluginInterior && back.exists && back.real == 0x60, "queue: 1.7 plugin on 1.6, event 1 (+0x10) 0x68 -> 0x60");
 	}

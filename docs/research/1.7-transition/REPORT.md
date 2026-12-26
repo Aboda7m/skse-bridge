@@ -86,7 +86,7 @@ layout change relative to 1.7.99 is **Reported** by the CommonLibSSE-GG README, 
 | `PlayerCharacter` | +8 at 0x2D8 | Plugins reading player runtime data or player event sources | No; layout |
 | Input interfaces | +2 virtual slots at index 2 | Plugins hooking or implementing input handlers, camera states, menu input | No; vtable |
 | System utilities | `BSSystemUtility` +1 at 2, `BSSaveDataSystemUtility` +6 at 5 | Save/system hooks | No; vtable |
-| Default objects | +1 at 188, +5 at 263 | Plugins using default keywords/forms by index | No; data index |
+| Default objects | +1 at 188, +5 at 263 | Plugins using default keywords/forms by index | No; data index (hosted plugins: translated since 0.9.2, `src/defobj.h`) |
 | Functions | 3,438 resized, 35,923 IDs dropped | Mid-function hooks, removed/renumbered functions | Partly |
 | New engine features | Amiibo, gesture, sixaxis, marketplace bundles | New events only; no plugin depends on them yet | n/a |
 | Other members (NG source) | `BSInputEventQueue`, `LookHandler`, `AttackBlockHandler`, `LockpickingMenu`, `BookMenu`, `bhkWorld`, `TESTopicInfo`, `CreateGrassParams`, renderer `State` | Plugins touching these | No; layout |
@@ -299,8 +299,10 @@ Not visible to the RTTI method; listed in CommonLibSSE-NG `9955ae3` under `RUNTI
 | 188 | `Help Manual NX` | 188–262 shift +1 |
 | 264–268 | `Help - Motion - Attack/Block`, `Bow Aiming`, `Magic Aiming`, `Lockpicking`, `Help - Amiibo` | 263 and later shift +6 |
 
-**Confirmed**, and identical to the remapping in CommonLibSSE-NG `BGSDefaultObjectManager.cpp:15-30`. The engine
-count is 372 per CommonLib; the table read here identifies 6 of the 8 added entries.
+**Confirmed**, and identical to the remapping in CommonLibSSE-NG `BGSDefaultObjectManager.cpp:15-30`. The
+engine count is 366 in 1.6.1170 and 372 in 1.7.104: the constructor (ID 20766) clears 9 bytes per entry, `0xCDE` and `0xD14`.
+So these 6 are all the added entries. CommonLib's 364 is the count before 1.6.1130. The "is set" flags follow the forms, at
+`0xB90` (1.6.1170) and `0xBC0` (1.7.104). `tests/real_defobj.py` checks count and every name.
 
 Example: index 189 is `Keyword - Type Armor` in 1.6.1170 and `Keyword - Type Ammo` in 1.7.104. A plugin built for 1.6
 that reads `kKeywordTypeArmor` gets the ammo keyword. No crash, wrong behaviour.

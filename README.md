@@ -2,7 +2,7 @@
 
 An experimental compatibility layer for running selected legacy SKSE plugins on newer Skyrim runtimes.
 
-**Current version: 0.9.1** ([changelog](CHANGELOG.md))
+**Current version: 0.9.2** ([changelog](CHANGELOG.md))
 
 ## What is SKSE-Bridge?
 
@@ -98,7 +98,7 @@ own code.
 - **Co-save.** Since 0.5.0 the bridge owns one co-save slot (`'SKBR'`) and gives each hosted plugin its own
   sub-space in it, so several hosted plugins can save. Data a hosted plugin wrote with 0.4.0 or earlier (or with
   `cosave_multiplex=0`) was stored under that plugin's own ID; it is imported like data saved outside `Legacy\`.
-- **Moving a co-save plugin into or out of `Legacy\`.** Its data moves with it (0.9.1, not yet confirmed in game: keep a save
+- **Moving a co-save plugin into or out of `Legacy\`.** Its data moves with it (0.9.2, not yet confirmed in game: keep a save
   from before the move). Into: the bridge hands the plugin the data it saved itself (`[cosave] import:` in the log). Out of:
   while the save loads, SKSE reads a temporary copy of the `.skse` with the plugin's data as a block of its own
   (`[cosave] hand-back:`); the save file is not changed. Needs `cosave_multiplex=1` and `messaging_fanout=1` (defaults).
@@ -108,6 +108,15 @@ own code.
   their own library for the running game, and their compiled-in structure layouts must match it.
 - **Newer plugins on an older game.** A plugin built for 1.7 on a 1.6 game, or for 1.6.1170 on 1.6.640, has the
   newer structure layouts compiled in. ID translation and the log help; the layouts still need a rebuild.
+
+## What's new in 0.9.2 (experimental)
+
+- **Fixes a crash at startup in 0.9.1.** If you have 0.9.1, replace it.
+- **Saved data moves with a plugin, into and out of `Legacy\`.** See "Moving a co-save plugin" above.
+- **Default keywords and forms by number.** 1.7.99 added six entries to the engine's default object table, so a 1.6 plugin
+  checking for a dragon, an animal, a weapon or an armor by default keyword used the wrong one. It now gets the table in its
+  own order. `[Compatibility] default_objects=0` turns it off. Not yet tested in game.
+- Everything else: [changelog](CHANGELOG.md).
 
 ## What's new in 0.9.1 (experimental)
 

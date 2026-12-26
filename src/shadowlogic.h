@@ -57,6 +57,12 @@ namespace bridge::shadow
 		std::uint64_t from16, size, to17;
 	};
 
+	// An array of `count` objects of `stride` bytes at from16 in the 1.6 layout (to17 in the 1.7 layout).
+	struct Array
+	{
+		std::uint64_t from16, stride, count, to17;
+	};
+
 	// One class whose members from `insertAt` on moved by `inserted` bytes in 1.7.99.
 	struct Layout
 	{
@@ -70,6 +76,7 @@ namespace bridge::shadow
 		// The class has no base subobjects, and the plugin's own (inline) code hands the game pointers to its members:
 		// an interior pointer game code holds was computed by the plugin, with the plugin's layout (resolve_game).
 		bool                       interiorIsPlugin{ false };
+		std::vector<Array>         arrays{};  // with interiorIsPlugin: the objects such pointers point at
 	};
 
 	// Plugin-layout offset -> game offset. False when the member does not exist in the running game.
@@ -97,8 +104,9 @@ namespace bridge::shadow
 	// Game code dereferences a shadow pointer: `regOff` = the register's offset from the shadow start, `o` = the
 	// accessed offset. `hint` = plugin-layout base offset the same thread passed in last (-1 none).
 	// `gameHoldsObject` (interiorIsPlugin only): game code on this thread used the whole object since the plugin last ran,
-	// so an interior pointer may be the game's own: the game's layout is used.
+	// so an interior pointer may be the game's own: the game's layout is used, unless the register is where an array element
+	// starts in the plugin's layout and in no array of the game's. `write`: the access writes.
 	[[nodiscard]] GameAccess resolve_game(const Layout& k, bool plugin17, bool game17, std::int64_t regOff, std::uint64_t o, std::int64_t hint,
-		bool gameHoldsObject = false);
+		bool gameHoldsObject = false, bool write = false);
 	[[nodiscard]] const char* rule_name(Rule r) noexcept;
 }

@@ -21,6 +21,10 @@ ${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -o "$here/build/remap_test" "$h
 python3 -B "$here/real_remaps.py" "$here/build/remap_test"
 ${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -o "$here/build/cosave_test" "$here/cosave_test.cpp" "$here/../src/cosavefile.cpp"
 "$here/build/cosave_test"
+# Default object table in the plugin's layout: index map, copy, plugin writes; then every entry's name in the real executables.
+${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -o "$here/build/defobj_test" "$here/defobj_test.cpp" "$here/../src/defobj.cpp"
+"$here/build/defobj_test"
+python3 -B "$here/real_defobj.py" "$here/build/defobj_test"
 # Co-save data across sessions (into, out of and back into Legacy): the real skseproxy.cpp on a model of SKSE's save/load code.
 ${CXX:-g++} -std=c++20 -O1 -Wall -Wextra -Werror -I"$here/shim" -o "$here/build/cosave_flow_test" "$here/cosave_flow_test.cpp" "$here/../src/skseproxy.cpp" "$here/../src/cosavefile.cpp"
 mkdir -p "$here/build/cosave_flow"

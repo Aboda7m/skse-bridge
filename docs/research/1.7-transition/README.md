@@ -45,7 +45,7 @@ findings only.
 | Engine singleton accesses: SkyrimVM 61 sites 0x200 → 0x210; Player 399 accesses ≥0x2D8 all +8 | REPORT 6.3, PUBLIC 2–3 |
 | 59 vtables changed slot count; input interfaces +2 at slot 2 (from override placement) | REPORT 7, PUBLIC 4 |
 | No `BSScript` class changed slot count | REPORT 7, PUBLIC 2 |
-| Default objects: +1 at 188, +5 at 263 (6 of 8 new entries located) | REPORT 6.5, PUBLIC 5 |
+| Default objects: +1 at 188, +5 at 263 (all 6 new entries) | REPORT 6.5, PUBLIC 5 |
 | 3,438 functions resized; 2,567 call sites mid-instruction and 2,025 retargeted in same-size functions | REPORT 5, PUBLIC 7 |
 | Renumbered virtual overrides (e.g. 42425 → 523968; only opening bytes compared) | REPORT 5.2, PUBLIC 7 |
 | Vtable insertion points cannot be read from Address Library IDs (identical default stubs) | REPORT 7.1, PUBLIC 4 |
@@ -105,7 +105,7 @@ Status in 0.8.2 (not yet tested in game unless stated):
 | D2 | Detected: plugins with both layouts on one shadow are logged; game-side accesses then use the layout of the plugin that last ran on that thread, else are refused. |
 | D3 | Not fixable without a design change: logged when a player shadow attaches. |
 | D4 | Hardened: the player singleton ID counts in code sections only; sink names must be complete RTTI type names. |
-| G1 | Detection only: plugins referencing `BGSDefaultObjectManager::GetSingleton` on the other side of 1.7.99 are logged. |
+| G1 | Plugins referencing `BGSDefaultObjectManager::GetSingleton` on the other side of 1.7.99 are logged; since 0.9.2 translated ones get the table in their own layout (`src/defobj.h`). |
 | R1 | Fixed: 107551 → 527785 in `known_remaps`. |
 
 Also new in 0.8.2: vtables that gained slots are adapted for hooks instead of refused (`src/vtadapt.cpp`); the slot

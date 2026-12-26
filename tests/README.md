@@ -7,6 +7,8 @@ clang++, any OS). They exercise the real decision code (`src/patchsite.cpp`, `sr
 
 - `patchguard_test.cpp`: instruction lengths, the ID 40445 case (byte windows of that one call site from
   SkyrimSE.exe 1.6.1170 and 1.7.104), and one case per write shape and verdict.
+- `defobj_test.cpp`: the default object table in a plugin's layout (`src/defobj.cpp`): index map, copy, entries the plugin
+  writes. `real_defobj.py`: entry count and every entry's name in the real 1.6.1170 and 1.7.104 executables. Skipped when absent.
 - `cosave_flow_test.cpp`: saved data across game sessions, with the real `src/skseproxy.cpp` on a model of SKSE 2.3.1's save
   and load code: moved into Legacy, out and back in, removed for a while, no data, save names with `.ess`. Also the first
   message SKSE sends (the 0.9.1 development builds of 23-24 Dec crashed there). `tests/shim/windows.h` stands in for Windows.

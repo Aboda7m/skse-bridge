@@ -40,6 +40,7 @@ namespace bridge
 			bool                      messagingFanout{ true };
 			bool                      patchAudit{ true };
 			bool                      derivedVtables{ true };  // [Compatibility] derived_vtables: vtderive.h
+			bool                      defaultObjects{ true };  // [Compatibility] default_objects: defobj.h
 			bool                      moveHooks{ true };    // [Compatibility] move_hooks: hook-site map (sitemap.h)
 			bool                      patchGuard{ true };
 			bool                      vtableAdapt{ true };  // [Compatibility] vtable_adapt: changed vtables in the plugin's layout
@@ -159,6 +160,7 @@ namespace bridge
 			c.moveHooks = ini_bool(ini, L"Compatibility", L"move_hooks", true);
 			c.vtableAdapt = ini_bool(ini, L"Compatibility", L"vtable_adapt", true);
 			c.derivedVtables = ini_bool(ini, L"Compatibility", L"derived_vtables", true);
+			c.defaultObjects = ini_bool(ini, L"Compatibility", L"default_objects", true);
 			c.presentPluginPath = ini_bool(ini, L"Compatibility", L"present_plugin_path", true);
 			c.cosaveMux = ini_bool(ini, L"Compatibility", L"cosave_multiplex", true);
 			c.inferRemaps = ini_bool(ini, L"Translate", L"infer_renumbered", false);
@@ -860,10 +862,12 @@ namespace bridge
 						vs.playerRefs, sinks.c_str(), plugin17 ? "1.7" : "1.6");
 				}
 				if (vs.defaultObjectRefs && plugin17 != game17) {
+					const bool answered = plan.translate && c.idTable && c.defaultObjects;
 					logf("  default objects: %u reference(s) to BGSDefaultObjectManager::GetSingleton. 1.7.99 inserted default objects at index "
-						 "188 (+1) and 264 (+5): a plugin reading them by index from 188 on gets a different form (G1; not translated, "
-						 "check this plugin's features that use default keywords/forms).",
-						vs.defaultObjectRefs);
+						 "188 (+1) and 263 (+5): %s",
+						vs.defaultObjectRefs, answered ? "the plugin gets the table in its own layout (default_objects=1)" :
+						"a plugin reading them by index from 188 on gets a different form (not translated for this plugin; check its features "
+						"that use default keywords/forms)");
 				}
 				if (v5Native && !plugin17) {
 					// A V5 CommonLib carries both layouts and picks by runtime; a 1.6 offset in its code is the other branch.
@@ -1058,6 +1062,16 @@ namespace bridge
 								e.offset = shadow_global_offset(static_cast<ShadowClass>(k));
 								logf("  shadow: ID %llu (%s) in this plugin's table -> shadow global", static_cast<unsigned long long>(e.id),
 									shadow_name(static_cast<ShadowClass>(k)));
+							}
+						}
+					}
+					if (c.defaultObjects && pf.ok) {
+						if (const std::uint64_t to = default_objects_offset(plan.target, pf.real, pf.entries)) {
+							const auto e = std::lower_bound(table.begin(), table.end(), kDefaultObjectsId, [](const IdEntry& x, std::uint64_t v) { return x.id < v; });
+							if (e != table.end() && e->id == kDefaultObjectsId) {
+								e->offset = to;
+								logf("  default objects: ID %llu in this plugin's table -> the bridge's copy in the plugin's layout",
+									static_cast<unsigned long long>(e->id));
 							}
 						}
 					}

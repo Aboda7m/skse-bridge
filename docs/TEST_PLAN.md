@@ -223,6 +223,14 @@ adds input events through `BSInputEventQueue` (a plugin that simulates key press
 6. A plugin that only reads input (an input handler) and still shows the question: answering Yes is harmless; say so in
    the report, the detection is by the singleton ID alone.
 
+## Default objects (default_objects)
+
+Needs 1.7.104 and a 1.6.1170 plugin in `Legacy\` whose block says `default objects: N reference(s)`.
+
+1. Its block says `ID 13894 in this plugin's table -> the bridge's copy`, and once it is used `[default objects] first use`.
+2. Use a feature that checks for a default keyword (dragon, animal, weapon, armor, cuirass). It must act on the right targets.
+3. `default_objects=0`: the feature picks wrong targets again.
+
 ## Plugin classes with a changed vtable (derived_vtables)
 
 Needs 1.7.104 and a 1.6.1170 plugin in `Legacy\` with its own menu or input handler class. `vtderive_test --scan <dll>`

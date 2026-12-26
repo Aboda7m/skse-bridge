@@ -120,6 +120,12 @@ int main()
 			   again.blocks[0].uid == wsw && again.blocks[0].chunks[0].version == 3 && again.blocks[0].chunks[0].data.size() == 5 &&
 			   again.blocks[2].chunks.size() == 4,
 		"with_blocks: new blocks first, the original ones unchanged behind them, plugin count correct");
+	const auto at = cosave::added_ranges(blocks);
+	std::uint32_t t0 = 0, u1 = 0;
+	std::memcpy(&t0, both.data() + at.at(0).begin, 4);
+	std::memcpy(&u1, both.data() + at.at(0).end, 4);
+	expect(at.size() == 2 && t0 == blocks[0].chunks[0].type && u1 == 9 && both.size() - at[1].end == mux.size() - 20,
+		"added_ranges: from a block's first chunk to the next plugin header");
 
 	std::printf("%d checks, %d failed\n", checks, failures);
 	return failures ? 1 : 0;

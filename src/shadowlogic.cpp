@@ -313,7 +313,21 @@ namespace bridge::shadow
 		return out;
 	}
 
-	GameAccess resolve_game(const Layout& k, bool plugin17, bool game17, std::int64_t regOff, std::uint64_t o, std::int64_t hint, bool gameHoldsObject)
+	namespace
+	{
+		bool element_start(const Layout& k, std::uint64_t off, bool as17) noexcept
+		{
+			for (const Array& a : k.arrays) {
+				const std::uint64_t first = as17 ? a.to17 : a.from16;
+				if (off >= first && off - first < a.stride * a.count && (off - first) % a.stride == 0) {
+					return true;
+				}
+			}
+			return false;
+		}
+	}
+
+	GameAccess resolve_game(const Layout& k, bool plugin17, bool game17, std::int64_t regOff, std::uint64_t o, std::int64_t hint, bool gameHoldsObject, bool write)
 	{
 		GameAccess a;
 		const auto in = [](const std::vector<std::uint64_t>& v, std::uint64_t x) { return std::binary_search(v.begin(), v.end(), x); };
@@ -333,7 +347,13 @@ namespace bridge::shadow
 			return a;
 		}
 		if (k.interiorIsPlugin) {
-			if (regOff <= 0 || gameHoldsObject) {
+			// An event in the queue starts at a different offset in each layout, so a pointer to one shows who computed it.
+			// Not for a write to the element's first bytes: that is an event's vtable pointer, which game code using an event
+			// never writes, but the first element of the 1.6 layout is where 1.7 has event counts.
+			const bool pluginElement = regOff > 0 && element_start(k, static_cast<std::uint64_t>(regOff), plugin17) &&
+			                           !element_start(k, static_cast<std::uint64_t>(regOff), game17) &&
+			                           !(write && o < static_cast<std::uint64_t>(regOff) + 8);
+			if (regOff <= 0 || (gameHoldsObject && !pluginElement)) {
 				a.rule = Rule::gameLayout;  // the object itself, or a member pointer the game may have made from it
 				a.real = o;
 				a.exists = !k.span || o < k.span;

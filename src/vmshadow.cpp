@@ -19,7 +19,7 @@
 // array and stores a pointer to that element in the queue. That pointer is a shadow address, and the game (and other
 // plugins' input handlers) read the event through it; such a pointer is mapped with the plugin's layout
 // (Rule::pluginInterior). If game code was handed the whole object on that thread since the plugin last ran, an
-// interior pointer may be the game's own and the game's layout is used.
+// interior pointer may be the game's own; events start at different offsets in the two layouts, which tells them apart.
 //
 // Limits: only pointers that come from that ID are covered. A SkyrimVM* the game passes in (hook arguments) is the
 // real object and is not translated.
@@ -47,6 +47,7 @@
 #include <map>
 #include <initializer_list>
 #include <string>
+#include <tuple>
 
 namespace bridge
 {
@@ -71,6 +72,15 @@ namespace bridge
 			{ 0x00, 0x1C, 0x00 },    // dirty flag and the six event counts
 			{ 0x20, 0x360, 0x28 },   // button, char, mouse, thumbstick, connect and kinect event arrays
 			{ 0x380, 0x10, 0x558 },  // queue head and tail
+		};
+		// The six event arrays (CommonLibSSE-NG BSInputEventQueue.h; sizes unchanged in 1.7, REPORT.md 6.4).
+		constexpr shadow::Array kInputArrays[] = {
+			{ 0x020, 0x30, 10, 0x028 },  // button
+			{ 0x200, 0x20, 5, 0x208 },   // char
+			{ 0x2A0, 0x30, 1, 0x2A8 },   // mouse move
+			{ 0x2D0, 0x30, 2, 0x2D8 },   // thumbstick
+			{ 0x330, 0x20, 1, 0x338 },   // device connect
+			{ 0x350, 0x30, 1, 0x358 },   // kinect
 		};
 		constexpr ClassDef kClasses[kShadowClassCount] = {
 			// RELOCATION_ID(514315, 400475) SkyrimVM**; two amiibo sinks at 0x180 (alloc 0x8978 -> 0x8988) [Verified]
@@ -133,7 +143,20 @@ namespace bridge
 			std::int64_t       lastQpc{ 0 };
 #endif
 		};
-		std::map<std::pair<std::string, std::uint64_t>, Stat> g_stats;  // (class/module, plugin offset)
+		struct StatKey
+		{
+			int           cls, mod;  // mod: index into g_mods, -1 = game code
+			shadow::Rule  rule;      // game code only
+			std::uint64_t off;       // in the plugin's layout
+			bool          operator<(const StatKey& o) const { return std::tie(cls, mod, rule, off) < std::tie(o.cls, o.mod, o.rule, o.off); }
+		};
+		std::map<StatKey, Stat> g_stats;  // looked up on every access: no strings in the key
+
+		std::string stat_name(const StatKey& s)  // under g_lock
+		{
+			return std::string(kClasses[s.cls].name) + " " +
+			       (s.mod >= 0 ? g_mods[static_cast<std::size_t>(s.mod)].name : std::string("<game code> [") + shadow::rule_name(s.rule) + "]");
+		}
 		unsigned                                              g_logged = 0;
 
 		// Registers redirected for the instruction now single-stepping (at most two shadow operands per instruction).
@@ -178,14 +201,14 @@ namespace bridge
 			}
 		}
 
-		const ModLayout* mod_for(std::uintptr_t ip)
+		int mod_for(std::uintptr_t ip)  // index into g_mods (entries are only added), -1 = none
 		{
-			for (const auto& m : g_mods) {
-				if (ip >= m.begin && ip < m.end) {
-					return &m;
+			for (std::size_t i = 0; i < g_mods.size(); ++i) {
+				if (ip >= g_mods[i].begin && ip < g_mods[i].end) {
+					return static_cast<int>(i);
 				}
 			}
-			return nullptr;
+			return -1;
 		}
 
 		// Readable bytes at `ip`, up to the 15 an instruction can have: never read past the end of the code's region
@@ -198,6 +221,27 @@ namespace bridge
 			}
 			const auto end = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
 			return static_cast<std::size_t>(std::min<std::uintptr_t>(15, end - static_cast<std::uintptr_t>(ip)));
+		}
+
+		// The instruction at `ip`, decoded once per place and thread. The bytes are compared each time, because a hook can
+		// replace the code; the instruction just ran, so its own bytes are readable.
+		const shadow::Insn& decode_at(DWORD64 ip)
+		{
+			struct Slot
+			{
+				DWORD64      ip{ 0 };
+				std::uint8_t bytes[15]{};
+				shadow::Insn insn;
+			};
+			thread_local Slot t_slots[64];
+			Slot&             s = t_slots[(ip ^ (ip >> 6)) & 63];
+			const auto*       p = reinterpret_cast<const std::uint8_t*>(ip);
+			if (s.ip != ip || !s.insn.len || std::memcmp(s.bytes, p, s.insn.len) != 0) {
+				s.ip = ip;
+				s.insn = shadow::decode(p, code_avail(ip));
+				std::memcpy(s.bytes, p, std::min<std::size_t>(s.insn.len, sizeof(s.bytes)));
+			}
+			return s.insn;
 		}
 
 		// The register that holds the pointer the instruction dereferences (base, else a scale-1 index), or -1.
@@ -321,7 +365,7 @@ namespace bridge
 			}
 			Region&            r = g_regions[cls];
 			const ClassDef&    k = kClasses[cls];
-			const shadow::Insn d = shadow::decode(reinterpret_cast<const std::uint8_t*>(c->Rip), code_avail(c->Rip));
+			const shadow::Insn d = decode_at(c->Rip);
 			int                reg = pick_reg(d, c, fault);
 			if (reg < 0 && d.ok && d.base >= 0 && d.index >= 0 && fault >= reinterpret_cast<std::uintptr_t>(r.g) &&
 				fault < reinterpret_cast<std::uintptr_t>(r.g) + kPage) {
@@ -358,9 +402,9 @@ namespace bridge
 			InterlockedIncrement64(&g_faults);
 			const std::uint64_t o = fault - sb;
 			AcquireSRWLockShared(&g_lock);
-			const ModLayout* m = mod_for(static_cast<std::uintptr_t>(c->Rip));
-			const std::string modName = m ? m->name : std::string();
-			const bool        mod17 = m && m->layout17;
+			const int  mod = mod_for(static_cast<std::uintptr_t>(c->Rip));
+			const bool m = mod >= 0;
+			const bool mod17 = m && g_mods[static_cast<std::size_t>(mod)].layout17;
 			ReleaseSRWLockShared(&g_lock);
 
 			bool                 plugin17 = false;
@@ -383,7 +427,7 @@ namespace bridge
 				}
 				plugin17 = layout == 1;
 				const auto regOff = static_cast<std::int64_t>(*reg_ptr(c, reg) - sb);
-				const auto a = shadow::resolve_game(r.layout, plugin17, g_game17, regOff, o, t_hint[cls], t_gameWhole[cls]);
+				const auto a = shadow::resolve_game(r.layout, plugin17, g_game17, regOff, o, t_hint[cls], t_gameWhole[cls], write);
 				if (regOff == 0) {
 					t_gameWhole[cls] = true;
 				}
@@ -404,10 +448,8 @@ namespace bridge
 			}
 
 			{
-				const char* who = m ? modName.c_str() : "<game code>";
-				const std::string name = std::string(k.name) + " " + who + (m ? "" : std::string(" [") + shadow::rule_name(rule) + "]");
 				AcquireSRWLockExclusive(&g_lock);
-				Stat& st = g_stats[{ name, o }];
+				Stat& st = g_stats[{ cls, mod, rule, o }];
 				const bool first = st.count++ == 0;
 				st.realOff = ro;
 				st.write = st.write || write;
@@ -418,7 +460,7 @@ namespace bridge
 				if (trace::want_flows()) {
 					if (first) {
 						st.cls = k.name;
-						st.plugin = modName;
+						st.plugin = m ? g_mods[static_cast<std::size_t>(mod)].name : std::string();
 						st.layout17 = plugin17;
 						st.whole = !m && rule == shadow::Rule::gameLayout;
 					}
@@ -429,14 +471,16 @@ namespace bridge
 				}
 #endif
 				const bool doLog = first && g_logged < 400;
+				std::string who;
 				if (doLog) {
 					++g_logged;
+					who = m ? g_mods[static_cast<std::size_t>(mod)].name : std::string("<game code>");
 				}
 				ReleaseSRWLockExclusive(&g_lock);
 				if (doLog) {
 					char ro_s[32];
 					std::snprintf(ro_s, sizeof(ro_s), "real +0x%llX", static_cast<unsigned long long>(ro));
-					logf("[shadow] %s %s %s+0x%llX (%s layout%s%s) -> %s at RIP %p", who, write ? "writes" : "reads", k.name, static_cast<unsigned long long>(o),
+					logf("[shadow] %s %s %s+0x%llX (%s layout%s%s) -> %s at RIP %p", who.c_str(), write ? "writes" : "reads", k.name, static_cast<unsigned long long>(o),
 						plugin17 ? "1.7" : "1.6", m ? "" : ", ", m ? "" : shadow::rule_name(rule),
 						!real ? (write ? "discarded (object not created yet)" : "zeros (object not created yet)") :
 						!exists ? (write ? "discarded (member does not exist in this runtime)" : "zeros (member does not exist in this runtime)") : ro_s,
@@ -492,6 +536,9 @@ namespace bridge
 		r.layout.span = k.bytes;
 		r.layout.segments.assign(k.segments, k.segments + k.nSegments);
 		r.layout.interiorIsPlugin = k.nSegments != 0;
+		if (cls == kShadowInputQueue) {
+			r.layout.arrays.assign(std::begin(kInputArrays), std::end(kInputArrays));
+		}
 		if (k.nSegments) {
 			r.layout.gameBases = { 0 };  // no base subobjects: an interior pointer is judged by who computed it (resolve_game)
 		} else if (!rtti_exe_class_bases(k.exeName, r.layout.gameBases)) {
@@ -578,7 +625,7 @@ namespace bridge
 			for (int tg = 0; tg < 3; ++tg) {
 				for (int w = 0; w < 2; ++w) {
 					if (st.c[tg][w] != st.tr[tg][w]) {
-						out.push_back({ st.cls ? st.cls : "", st.plugin, st.layout17, st.whole, w == 1, tg, key.second, st.realOff, st.c[tg][w],
+						out.push_back({ st.cls ? st.cls : "", st.plugin, st.layout17, st.whole, w == 1, tg, key.off, st.realOff, st.c[tg][w],
 							st.c[tg][w] - st.tr[tg][w], st.lastQpc });
 						st.tr[tg][w] = st.c[tg][w];
 					}
@@ -611,7 +658,7 @@ namespace bridge
 			static_cast<long long>(g_faults), static_cast<long long>(g_gReads), static_cast<long long>(g_gameSide), static_cast<long long>(g_unresolved));
 		AcquireSRWLockShared(&g_lock);
 		for (const auto& [key, st] : g_stats) {
-			logf("[shadow]   %s +0x%llX -> +0x%llX %s x%llu (first at %p)", key.first.c_str(), static_cast<unsigned long long>(key.second),
+			logf("[shadow]   %s +0x%llX -> +0x%llX %s x%llu (first at %p)", stat_name(key).c_str(), static_cast<unsigned long long>(key.off),
 				static_cast<unsigned long long>(st.realOff), st.write ? "written" : "read", st.count, reinterpret_cast<void*>(st.firstRip));
 		}
 		ReleaseSRWLockShared(&g_lock);

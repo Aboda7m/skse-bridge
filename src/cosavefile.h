@@ -58,4 +58,12 @@ namespace bridge::cosave
 	// The co-save `data` (one that parse() accepts) with `add` as further plugin blocks. They go in front of the existing
 	// ones: SKSE leaves the chunk count of a last block nobody loads behind, and plugins without data then read from it.
 	std::vector<std::uint8_t> with_blocks(const std::vector<std::uint8_t>& data, const std::vector<Block>& add);
+
+	// Where the contents of each block of `add` are in that result: [begin, end) file offsets, behind the 12-byte plugin header.
+	struct Range
+	{
+		std::uint32_t uid{ 0 };
+		std::size_t   begin{ 0 }, end{ 0 };
+	};
+	std::vector<Range> added_ranges(const std::vector<Block>& add);
 }

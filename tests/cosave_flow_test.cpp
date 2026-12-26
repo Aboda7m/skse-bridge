@@ -2,7 +2,7 @@
 // (skse64/Serialization.cpp HandleSaveGlobalData / HandleLoadGlobalData, Hooks_SaveLoad.cpp). Each session is a new
 // process, as in the game: the test starts itself with "--session <dir> <setup> <step>...".
 //   setup: A and B are plugins with a co-save; h = hosted by the bridge, n = loaded by SKSE itself, - = not installed;
-//          a third letter x = SKSE's CreateFileA import cannot be patched
+//          then x = SKSE's CreateFileA import cannot be patched, r = its ReadFile import cannot
 //   steps: a=<text> sets A's data, b=<text> B's, save, load (name as is), loadess (name with ".ess")
 #include "../src/common.h"
 
@@ -17,6 +17,9 @@ namespace
 {
 	Open g_open = &CreateFileA;  // SKSE's import slot
 	bool g_patchable = true;
+	using Read = BOOL (*)(HANDLE, LPVOID, DWORD, LPDWORD, LPOVERLAPPED);
+	Read g_read = &ReadFile;
+	bool g_readPatchable = true;
 
 	Bytes slurp(const std::string& path)
 	{
@@ -45,13 +48,18 @@ namespace bridge
 		out = slurp(shim_path(p.c_str()));
 		return !out.empty();
 	}
-	int patch_import(HMODULE, const char*, void* hook)
+	int patch_import(HMODULE, const char* fn, void* hook)
 	{
+		if (std::strcmp(fn, "ReadFile") == 0) {
+			g_read = g_readPatchable ? reinterpret_cast<Read>(hook) : g_read;
+			return g_readPatchable;
+		}
 		if (g_patchable) {
 			g_open = reinterpret_cast<Open>(hook);
 		}
 		return g_patchable;
 	}
+	void default_objects_sync() {}
 	void vt_adapt_refresh() {}
 	void vt_adapt_sync_all(const char*) {}
 	void patch_audit_settle() {}
@@ -123,7 +131,7 @@ namespace
 	{
 		DWORD got = 0;
 		SetFilePointer(g_file, g_pos, nullptr, FILE_BEGIN);
-		ReadFile(g_file, b, n, &got, nullptr);
+		g_read(g_file, b, n, &got, nullptr);
 		g_pos += static_cast<long>(got);
 	}
 	bool open_record(u32 type, u32 ver)
@@ -303,7 +311,8 @@ namespace
 	{
 		g_shimDir = argv[2];
 		const std::string setup = argv[3];
-		g_patchable = setup.size() < 3;
+		g_patchable = setup.find('x') == std::string::npos;
+		g_readPatchable = setup.find('r') == std::string::npos;
 		bridge::SKSEInterface skse{};
 		skse.QueryInterface = [](u32 i) -> void* { return i == 3 ? static_cast<void*>(&g_ser) : (i == 5 ? static_cast<void*>(&g_msg) : nullptr); };
 		skse.GetPluginHandle = []() -> u32 { return 1; };
@@ -388,6 +397,19 @@ int main(int argc, char** argv)
 	run("hh a=old b=other save", "A=old B=other loads=0", "SKSE's file open cannot be watched: hosted save");
 	run("nhx load save", "A= B=other loads=1", "SKSE's file open cannot be watched: not handed back");
 	run("hh load", "A=old B=other loads=1", "SKSE's file open cannot be watched: still kept for a return");
+
+	for (const char* b : { "h", "-", "n" }) {
+		const std::string s = b;
+		fresh();
+		run("h" + s + " a=old b= save", "A=old B= loads=0", "emptied: saved while hosted, B " + s);
+		run("n" + s + " load a= save", "A= B= loads=1", "emptied: out of Legacy, the plugin deletes its data and saves");
+		run("n" + s + " load", "A= B= loads=1", "emptied: the old data does not come back");
+		run("h" + s + " load", "A= B= loads=1", "emptied: nor in Legacy");
+	}
+	fresh();
+	run("hh a=old b=other save", "A=old B=other loads=0", "SKSE's reads cannot be watched: hosted save");
+	run("nhr load a=NEW save", "A=NEW B=other loads=1", "SKSE's reads cannot be watched: handed back all the same");
+	run("hh load", "A=NEW B=other loads=1", "SKSE's reads cannot be watched: the newer data still wins");
 
 	fresh();
 	run("-h b=other save", "A= B=other loads=0", "no data: save without A");

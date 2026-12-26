@@ -1,9 +1,9 @@
-# Known issues (0.9.1)
+# Known issues (0.9.2)
 
-What can go wrong with SKSE-Bridge 0.9.1, most urgent first. **Urgency** is how much damage the problem can do,
+What can go wrong with SKSE-Bridge 0.9.2, most urgent first. **Urgency** is how much damage the problem can do,
 weighed by how likely it is. Each entry says who is affected, what you would see, and what you can do now.
 
-**Read first:** the new mechanisms of 0.9.1 pass the automated tests and were checked as Windows code outside the
+**Read first:** the new mechanisms of 0.9.1 and 0.9.2 pass the automated tests and were checked as Windows code outside the
 game, but have not yet been confirmed in game. Each has its own switch in `LegacyHost.ini`, so you can turn one off
 if it causes trouble.
 
@@ -13,14 +13,13 @@ if it causes trouble.
 | 2 | Medium-high | [A wrongly matched ID can call the wrong function](#2-a-wrongly-matched-id-can-call-the-wrong-function) | Plugins using one of the 720 matched IDs | Mitigation available |
 | 3 | Medium | [A moved hook may be left out](#3-a-moved-hook-may-be-left-out) | 1.6.1170 plugins with hooks inside changed functions | Needs a real case |
 | 4 | Medium | [Plugins that read the library file themselves may not be recognised](#4-plugins-that-read-the-library-file-themselves-may-not-be-recognised) | SKSE64-style plugins with their own reader | Needs a real case |
-| 5 | Medium | [Input shadow: cost per frame and one edge case](#5-input-shadow-cost-per-frame-and-one-edge-case) | Plugins that simulate input | Open |
+| 5 | Medium | [Input shadow: cost per frame](#5-input-shadow-cost-per-frame) | Plugins that simulate input | Open |
 | 6 | Medium | [Own menus and input handlers: edge cases](#6-own-menus-and-input-handlers-edge-cases) | Plugins with their own menu or handler classes | Open |
-| 7 | Medium | [A plugin that emptied its data may get old data back](#7-a-plugin-that-emptied-its-data-may-get-old-data-back) | Plugins moved out of `Legacy\` that then store nothing | Open |
-| 8 | Low | [Default objects from index 188 are shifted](#8-default-objects-from-index-188-are-shifted) | Plugins that read default forms by index | Not planned |
-| 9 | Low | [A plugin that cannot read the 1.7 library stops the game once](#9-a-plugin-that-cannot-read-the-17-library-stops-the-game-once) | Plugins in the wrong folder | By design |
-| 10 | Low | [Advice to move plugins that read the library file themselves is new](#10-advice-to-move-plugins-that-read-the-library-file-themselves-is-new) | Same as 4 | Testing |
-| 11 | Low | [The Mover lost some list features](#11-the-mover-lost-some-list-features) | Mover users | Open |
-| 12 | Low | [Plugins inside and outside `Legacy\` cannot message each other by name](#12-plugins-inside-and-outside-legacy-cannot-message-each-other-by-name) | Plugin pairs split between the two folders | Not planned |
+| 7 | Low | [Default objects passed to the game by number](#7-default-objects-passed-to-the-game-by-number) | Plugins that hand a default object number to a game function | Open |
+| 8 | Low | [A plugin that cannot read the 1.7 library stops the game once](#8-a-plugin-that-cannot-read-the-17-library-stops-the-game-once) | Plugins in the wrong folder | By design |
+| 9 | Low | [Advice to move plugins that read the library file themselves is new](#9-advice-to-move-plugins-that-read-the-library-file-themselves-is-new) | Same as 4 | Testing |
+| 10 | Low | [The Mover lost some list features](#10-the-mover-lost-some-list-features) | Mover users | Open |
+| 11 | Low | [Plugins inside and outside `Legacy\` cannot message each other by name](#11-plugins-inside-and-outside-legacy-cannot-message-each-other-by-name) | Plugin pairs split between the two folders | Not planned |
 
 ---
 
@@ -56,46 +55,44 @@ if it causes trouble.
   yet. One that opens the file in an unusual way can still read the original 1.6 file and get wrong addresses.
 - **Now:** if you see that warning, remove the plugin from `Legacy\` (or set `[Targets] <dll>=native`) and report it.
 
-### 5. Input shadow: cost per frame and one edge case
-- **Cost:** every access of a shadowed plugin to the input queue is redirected one at a time. Outside the game this
-  cost about half a millisecond per frame for one simulated key press; on Windows it is likely lower, but has not
-  been measured. It matters only for a plugin that touches the queue every frame.
-- **Edge case:** a plugin that adds an event itself and, in the same frame on the same thread, hands the whole queue to
-  a game function can have that event read from the wrong place.
+### 5. Input shadow: cost per frame
+- **Cost:** every access of a shadowed plugin to the input queue is redirected one at a time, about 30 times per simulated
+  key press. Outside the game (Wine) this cost about half a millisecond per frame. Nearly all of it is Windows handing each
+  access to the bridge, not the bridge's own work, so it cannot be made much smaller. On real Windows it is probably lower,
+  but has not been measured. It matters only for a plugin that touches the queue every frame.
 - **Now:** if input gets sluggish or wrong, set `"shadow_input": false` in
   `Data\SKSE\Plugins\SKSE-Bridge\ShadowVM\<plugin>.dll.json`.
 
 ### 6. Own menus and input handlers: edge cases
 - A plugin function that ends by jumping straight into another of its own handler functions can reach the wrong one.
-- If every menu class in a plugin has eight or more functions (input handler classes: seven or more), the bridge cannot tell which layout it was built
-  with and leaves it alone (logged).
+- If every menu class in a plugin has eight or more functions (input handler classes: seven or more), the bridge cannot
+  tell which layout it was built with and leaves it alone (logged). It does not guess, for example from the build date: a
+  wrong guess would break a menu that works.
 - If the bridge could not prepare the plugin before it started, objects it already created keep the old layout (logged
   as a note).
 - **Now:** `[Compatibility] derived_vtables=0` turns this off; the class is then only reported, as in 0.9.0.
 
-### 7. A plugin that emptied its data may get old data back
-- After a move out of `Legacy\`, the bridge keeps its copy of the plugin's data until the plugin has saved data of its own.
-  A plugin that then stores nothing at all looks the same as a plugin that is not installed, so it is given the old data
-  again at the next load.
-- **Now:** rare. If it happens, let the plugin store something once and save.
+### 7. Default objects passed to the game by number
+- 1.7.99 added six entries to the engine's numbered table of default forms, so every number from 188 on changed. A hosted
+  plugin that reads the table gets a copy in its own order (new in 0.9.2, not yet confirmed in game).
+- Not covered: a plugin that passes such a number to a game function, which then looks it up in the game's own table. The
+  numbers used for this in practice (actions) are below 188 and did not change.
+- A change a plugin makes to the table reaches the game when the plugin next asks for the table, or at SKSE's next message.
+- **Now:** `[Compatibility] default_objects=0` gives the plugin the game's table as it is.
 
-### 8. Default objects from index 188 are shifted
-- 1.7.99 inserted default objects at index 188 (+1) and 264 (+5). A plugin that reads default keywords or forms by
-  index from there gets a different one. The log warns (`default objects: ...`); it is not translated.
-
-### 9. A plugin that cannot read the 1.7 library stops the game once
+### 8. A plugin that cannot read the 1.7 library stops the game once
 - The bridge suggests moving a plugin only after it has seen a real failure. So the first start after installing such
   a plugin still stops with the plugin's own Address Library error. The next start names it and offers the move.
 
-### 10. Advice to move plugins that read the library file themselves is new
+### 9. Advice to move plugins that read the library file themselves is new
 - When SKSE refuses such a plugin, or it stopped the game with an Address Library error, the bridge and the Mover now suggest
   `Legacy\`. Before, they said it needed a new build. Whether it then works is issue 4.
 
-### 11. The Mover lost some list features
+### 10. The Mover lost some list features
 - Column resizing, collapsible groups, selecting part of the text in the details and log panes (use **Copy log**),
   screen-reader support for the plugin list, and row tooltips.
 
-### 12. Plugins inside and outside `Legacy\` cannot message each other by name
+### 11. Plugins inside and outside `Legacy\` cannot message each other by name
 - Hosted plugins share the bridge's SKSE identity. Hosted plugins can message each other. A plugin outside `Legacy\` cannot
   send to a hosted one by name, and cannot listen to one by name either: SKSE does not know that name.
 - **Now:** keep plugins that talk to each other in the same folder.
@@ -104,7 +101,7 @@ if it causes trouble.
 
 ## Not supported
 
-These are not bugs; they are outside what 0.9.1 tries to do:
+These are not bugs; they are outside what 0.9.2 tries to do:
 - Plugins with fixed game addresses, or that find code by byte patterns.
 - Byte patches inside game functions that changed, other than 5-byte call/jump hooks.
 - Hook moving for version pairs other than 1.6.1170 plugins on 1.7.104.
