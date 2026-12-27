@@ -2,7 +2,7 @@
 
 An experimental compatibility layer for running selected legacy SKSE plugins on newer Skyrim runtimes.
 
-**Current version: 0.9.2** ([changelog](CHANGELOG.md))
+**Current version: 0.9.3** ([changelog](CHANGELOG.md))
 
 ## What is SKSE-Bridge?
 
@@ -108,6 +108,12 @@ own code.
   their own library for the running game, and their compiled-in structure layouts must match it.
 - **Newer plugins on an older game.** A plugin built for 1.7 on a 1.6 game, or for 1.6.1170 on 1.6.640, has the
   newer structure layouts compiled in. ID translation and the log help; the layouts still need a rebuild.
+
+## What's new in 0.9.3 (experimental)
+
+- **Wrong "missing IDs" for some plugins, for example SkeletonAutoPatch.** The scan counted entries of the DLL's own import
+  table. The list is an estimate, not a list of errors: only a `[fault]` line shows an ID that was really used.
+- Everything else: [changelog](CHANGELOG.md).
 
 ## What's new in 0.9.2 (experimental)
 

@@ -3,6 +3,23 @@
 SKSE-Bridge loads unchanged SKSE plugins built for one Skyrim version on another (1.6.640, 1.6.1170, 1.7.99, 1.7.104).
 Versions before 0.9.1 are described in the README.
 
+## 0.9.3 (experimental)
+
+### Fixed
+
+- **Wrong "missing IDs" for some plugins.** The code scan took a DLL's import table for a table of Address Library IDs.
+  SkeletonAutoPatch 1.0.0 was reported with 33 possibly used missing IDs (and 84 unlikely ones); it uses none of them. Only the
+  report was wrong: the scan does not change how a plugin is loaded or run.
+- **The report no longer reads like an error.** The log and `SKSE-Bridge-missing-ids-<plugin>.txt` now say that the list is an
+  estimate and that only a `[fault]` line shows an ID that was really used.
+- `[TRACE BUILD]` was shown in the log of every build since 0.8.2. It now appears only in trace builds.
+
+### How the code changed
+
+| Area | Files | What it does |
+|---|---|---|
+| Missing-ID scan | `src/idscan.*` | Reads the import and delay-import tables from the DLL and leaves them out of the search for ID tables. |
+
 ## 0.9.2 (experimental)
 
 Fixes 0.9.1 and closes several items of its known-issues list.

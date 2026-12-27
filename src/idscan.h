@@ -27,6 +27,9 @@ namespace bridge::idscan
 		std::vector<std::uint8_t>                            mem;
 		std::vector<Section>                                 sections;
 		std::vector<std::pair<std::uint32_t, std::uint32_t>> funcs;  // [begin, end) RVAs, sorted
+		// [begin, end) RVAs of the import name and address tables. In the file these are arrays of 8-byte RVAs, small
+		// numbers side by side that code addresses (call [import]): the shape of a VariantID table, but never one.
+		std::vector<std::pair<std::uint32_t, std::uint32_t>> imports;
 	};
 
 	// Parses a PE32+ file into an Image. False if it is not one.
@@ -39,7 +42,7 @@ namespace bridge::idscan
 
 	// Candidates (sorted) found as the middle entry of an 8-byte-aligned triple { a, id, c } in non-executable data
 	// with a and c plausible IDs too (1..2^22) and the triple's start addressed rip-relative by code: a
-	// VariantID{ se, ae, vr } that the plugin loads.
+	// VariantID{ se, ae, vr } that the plugin loads. Import tables are left out (Image::imports).
 	std::vector<std::uint64_t> table_ids(const Image& img, const std::vector<std::uint64_t>& candidates);
 
 	// RVAs of { se, ae } at 8-byte alignment in non-executable data (start of the pair).

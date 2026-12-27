@@ -365,7 +365,7 @@ namespace bridge
 			for (std::size_t i = 0; i < unlikely.size() && i < 12; ++i) {
 				ulist += " " + std::to_string(unlikely[i]);
 			}
-			logf("  missing IDs: %zu of %zu possibly used by this plugin (code scan; functions and globals)%s%s", used.size(), missing.size(),
+			logf("  missing IDs: %zu of %zu possibly used by this plugin (estimate from its code, not an error; a [fault] line names an ID really used)%s%s", used.size(), missing.size(),
 				used.empty() ? "" : ":", list.c_str());
 			if (!unlikely.empty()) {
 				logf("  missing IDs: %zu more match constants in the plugin's code but name read-only data in the game, most likely chance "
@@ -393,8 +393,8 @@ namespace bridge
 			}
 			std::string po = "# " + narrow(file) + ": Address Library IDs of " + target.str('.') + " that are missing in " + pf.real.str('.') +
 			                 " and appear as constants in the plugin's code.\r\n"
-			                 "# Static scan: an unrelated constant with the same value also matches. A listed ID the plugin really uses makes\r\n"
-			                 "# that feature fault when it runs; the [fault] lines in SKSE-Bridge.log then name the ID.\r\n"
+			                 "# An estimate, not a list of errors: a constant with the same value, or the plugin's ID for Skyrim 1.5.97, also\r\n"
+			                 "# matches. Only a [fault] line in SKSE-Bridge.log that names the ID shows that the plugin really used it.\r\n"
 			                 "# Known replacement? Add \"<id> = <new id>\" to Legacy\\compat\\" + narrow(file.substr(0, file.rfind(L'.'))) + ".ids\r\n";
 			for (const auto id : used) {
 				po += std::to_string(id) + "\r\n";
@@ -1276,7 +1276,7 @@ extern "C"
 		using namespace bridge;
 		log_open();
 		logf("SKSE-Bridge %s (legacy plugin host), built %s %s%s", kHostVersion.str('.').c_str(), __DATE__, __TIME__,
-#ifdef SKB_TRACE
+#if SKB_TRACE
 			" [TRACE BUILD]"
 #else
 			""

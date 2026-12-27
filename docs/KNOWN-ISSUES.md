@@ -1,6 +1,6 @@
-# Known issues (0.9.2)
+# Known issues (0.9.3)
 
-What can go wrong with SKSE-Bridge 0.9.2, most urgent first. **Urgency** is how much damage the problem can do,
+What can go wrong with SKSE-Bridge 0.9.3, most urgent first. **Urgency** is how much damage the problem can do,
 weighed by how likely it is. Each entry says who is affected, what you would see, and what you can do now.
 
 **Read first:** the new mechanisms of 0.9.1 and 0.9.2 pass the automated tests and were checked as Windows code outside the
@@ -101,7 +101,7 @@ if it causes trouble.
 
 ## Not supported
 
-These are not bugs; they are outside what 0.9.2 tries to do:
+These are not bugs; they are outside what 0.9.3 tries to do:
 - Plugins with fixed game addresses, or that find code by byte patterns.
 - Byte patches inside game functions that changed, other than 5-byte call/jump hooks.
 - Hook moving for version pairs other than 1.6.1170 plugins on 1.7.104.

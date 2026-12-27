@@ -130,6 +130,42 @@ int main(int argc, char** argv)
 		check(table_ids(make({ 0xC3 }, 1, data), ids).empty(), "400475 between non-IDs in data is not a use");
 	}
 	{
+		// Import address table as it is in the file: 8-byte RVAs of the import names, addressed by call [rip -> 0x8000].
+		// SkeletonAutoPatch 1.0.0: 116 "missing IDs", all of them entries of this table.
+		std::vector<std::uint8_t> data;
+		put64(data, 400449), put64(data, 400475), put64(data, 400501), put64(data, 0);
+		put64(data, 514315), put64(data, 403521), put64(data, 514315);  // a VariantID right behind it
+		const std::uint32_t call = 0x8000 - (0x1000 + 6), load = 0x8020 - (0x1006 + 7);
+		std::vector<std::uint8_t> code = { 0xFF, 0x15 };
+		for (int i = 0; i < 4; ++i) code.push_back(static_cast<std::uint8_t>(call >> (8 * i)));
+		code.insert(code.end(), { 0x0F, 0x10, 0x05 });
+		for (int i = 0; i < 4; ++i) code.push_back(static_cast<std::uint8_t>(load >> (8 * i)));
+		code.push_back(0xC3);
+		Image img = make(code, static_cast<std::uint32_t>(code.size()), data);
+		check(table_ids(img, ids).size() == 2, "without the import ranges the import table is taken for a VariantID");
+		img.imports = { { 0x8000, 0x8018 } };
+		auto r = table_ids(img, ids);
+		check(r.size() == 1 && r[0] == 403521, "import table entries are not IDs; the VariantID behind it still is");
+	}
+	{
+		// parse() finds the import ranges: a PE32+ file with one section, one import and one delay import descriptor.
+		std::vector<std::uint8_t> f(0x800, 0);
+		const auto p16 = [&](std::size_t at, std::uint16_t v) { std::memcpy(&f[at], &v, 2); };
+		const auto p32 = [&](std::size_t at, std::uint32_t v) { std::memcpy(&f[at], &v, 4); };
+		const std::size_t pe = 0x80, opt = pe + 24, sec = opt + 240, raw = 0x400;  // raw 0x400 = RVA 0x1000
+		p16(0, 0x5A4D), p32(0x3C, pe), p32(pe, 0x4550), p16(pe + 6, 1), p16(pe + 20, 240), p16(opt, 0x20B), p32(opt + 56, 0x2000);
+		p32(opt + 112 + 1 * 8, 0x1000), p32(opt + 112 + 13 * 8, 0x1040);
+		p32(sec + 8, 0x400), p32(sec + 12, 0x1000), p32(sec + 16, 0x400), p32(sec + 20, raw), p32(sec + 36, 0x40000040);
+		p32(raw + 0, 0x1100), p32(raw + 12, 0x1300), p32(raw + 16, 0x1140);            // imports: names 0x1100, addresses 0x1140
+		p32(raw + 0x44, 0x1300), p32(raw + 0x4C, 0x1180), p32(raw + 0x50, 0x11C0);     // delay: addresses 0x1180, names 0x11C0
+		for (std::size_t t : { 0x100, 0x140, 0x180, 0x1C0 }) p32(raw + t, 0x1310), p32(raw + t + 8, 0x1320);
+		Image img;
+		const std::vector<std::pair<std::uint32_t, std::uint32_t>> want = { { 0x1100, 0x1110 }, { 0x1140, 0x1150 }, { 0x1180, 0x1190 }, { 0x11C0, 0x11D0 } };
+		check(parse(f, img) && img.imports == want, "parse: import and delay import tables found");
+		p32(raw + 16, 0xFFFFFFF0u), p32(raw, 0x1FFC);  // damaged file: tables outside the image
+		check(parse(f, img), "parse: import table outside the image is ignored");
+	}
+	{
 		// Bruiser's shape: getter at 0x1000 loads the table at 0x8000 (movups xmm0,[rip+..]); a caller at 0x1100 calls it
 		// and reads [rax+0x200].
 		std::vector<std::uint8_t> code(0x200, 0xCC);

@@ -108,6 +108,33 @@ namespace bridge::idscan
 			}
 		}
 		std::sort(out.funcs.begin(), out.funcs.end());
+
+		// Import tables: each is a zero-terminated array of 8-byte entries.
+		const auto add_thunks = [&](std::uint32_t t) {
+			if (t == 0 || t >= imageSize) {
+				return;
+			}
+			std::uint32_t p = t;
+			while (imageSize - p >= 8 && u64(out, p) != 0) {
+				p += 8;
+			}
+			out.imports.emplace_back(t, p);
+		};
+		// Data directory 1 (imports): 20-byte descriptors, name table at +0, address table at +16.
+		// Data directory 13 (delay imports): 32-byte descriptors, address table at +12, name table at +16.
+		const struct
+		{
+			unsigned      dir;
+			std::uint32_t size, a, b;
+		} kinds[] = { { 1, 20, 0, 16 }, { 13, 32, 12, 16 } };
+		for (const auto& k : kinds) {
+			std::uint32_t d = 0;
+			rd(f, pe + 24 + 112 + k.dir * 8, d);
+			for (; d != 0 && d < imageSize && imageSize - d >= k.size && u32(out, d + k.b) != 0; d += k.size) {
+				add_thunks(u32(out, d + k.a));
+				add_thunks(u32(out, d + k.b));
+			}
+		}
 		return true;
 	}
 
@@ -195,6 +222,9 @@ namespace bridge::idscan
 			}
 		}
 		std::sort(refs.begin(), refs.end());
+		const auto in_imports = [&](std::uint32_t b, std::uint32_t e) {
+			return std::any_of(img.imports.begin(), img.imports.end(), [&](const auto& r) { return b < r.second && e > r.first; });
+		};
 		for (const auto& s : img.sections) {
 			if (s.exec) {
 				continue;
@@ -203,7 +233,7 @@ namespace bridge::idscan
 			for (std::uint32_t p = lo + 8; p + 16 <= hi; p += 8) {
 				const std::uint64_t v = u64(img, p);
 				if (plausible(v) && in_list(c, v) && plausible(u64(img, p - 8)) && plausible(u64(img, p + 8)) &&
-					std::binary_search(refs.begin(), refs.end(), p - 8)) {
+					std::binary_search(refs.begin(), refs.end(), p - 8) && !in_imports(p - 8, p + 16)) {
 					hit.push_back(v);
 				}
 			}
